@@ -96,8 +96,8 @@ describe('devsweep scan', () => {
       expect(stdout).not.toContain('No issues found');
       expect(lastLines(stdout, 3)).toEqual([
         expect.stringMatching(/^ {2}● Nothing to scan {2}· \d+ ms$/),
-        '  devsweep looks for .github/workflows/*.yml, .github/workflows/*.yaml, .vscode/tasks.json and text',
-        '  files, and found none here.',
+        '  devsweep looks for .github/workflows/*.yml, .github/workflows/*.yaml, .vscode/tasks.json,',
+        '  SKILL.md, skills-lock.json, agent instruction files and text files, and found none here.',
       ]);
     } finally {
       await rm(empty, { recursive: true, force: true });
@@ -537,10 +537,11 @@ describe('devsweep scan: GitHub repository checks', () => {
     const { fetch } = fakeGitHub(protectedRepo());
     const { code, stdout } = await runOnline(['scan', clone], env, fetch);
     expect(code).toBe(EXIT_OK);
-    expect(lastLines(stdout, 3)).toEqual([
+    expect(lastLines(stdout, 4)).toEqual([
       expect.stringMatching(/^ {2}● No issues found {2}· \d+ ms$/),
       '  Only the GitHub repository settings were checked. devsweep looks for .github/workflows/*.yml,',
-      '  .github/workflows/*.yaml, .vscode/tasks.json and text files, and found none here.',
+      '  .github/workflows/*.yaml, .vscode/tasks.json, SKILL.md, skills-lock.json, agent instruction files',
+      '  and text files, and found none here.',
     ]);
   });
 

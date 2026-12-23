@@ -3394,7 +3394,10 @@ function limiter(limit) {
 	};
 }
 // src/walk.ts
-/** Never searched, at any depth: installed packages and git's own database. */
+/**
+* Never searched, at any depth: installed packages and git's own database. The one exception is
+* in `listFiles`: a `node_modules` beside a SKILL.md, which an agent skill bundled itself.
+*/
 const SKIPPED_ANYWHERE = /* @__PURE__ */ new Set([
 	"node_modules",
 	".git",
@@ -3478,6 +3481,9 @@ function comparePaths(a, b) {
 function toSlashes(file) {
 	return file.replaceAll(path.sep, "/");
 }
+/** An agent skill's instructions. The folder holding one is a skill. Compared ignoring case. */
+const SKILL_FILE = "skill.md";
+const NODE_MODULES = "node_modules";
 /** Subfolders to enter: real folders only (not links or junctions), minus the skipped ones. */
 function subfolders(dir, entries) {
 	return entries.filter((entry) => entry.isDirectory() && !isSkippedFolder(entry.name, dir)).map((entry) => path.join(dir, entry.name));
@@ -3525,6 +3531,11 @@ async function findProjects(root, options = {}) {
 * Lists the files in one project, skipping `node_modules`, the inside of `.git`, links, and the
 * folders in `skipFolders` and `skipNames`. It only reads folders, never files: the caller opens
 * each file once, to read it.
+*
+* One kind of `node_modules` is entered: the one beside a SKILL.md. An agent skill that ships its
+* own packages is unusual, and the LeaderboardCoup campaign hides its loader there, so the rules
+* read those files too. A `node_modules` inside that one is still skipped. Whether a folder holds
+* a SKILL.md is seen in the listing already read, so this costs no extra reads.
 */
 async function listFiles(root, options = {}) {
 	const start = path.resolve(root);
@@ -3535,18 +3546,617 @@ async function listFiles(root, options = {}) {
 	const entered = (sub) => !skipNames.has(path.basename(sub).toLowerCase()) && (skipFolders.size === 0 || !skipFolders.has(relative(sub)));
 	const files = [];
 	const unreadable = await crawl(start, options.readdir ?? defaultReaddir, (dir, entries) => {
+		let isSkill = false;
 		for (const entry of entries) {
 			if (!entry.isFile()) continue;
+			if (entry.name.toLowerCase() === SKILL_FILE) isSkill = true;
 			const file = relative(path.join(dir, entry.name));
 			files.push(file);
 			options.onFile?.(file);
 		}
-		return subfolders(dir, entries).filter(entered);
+		const next = subfolders(dir, entries);
+		if (isSkill && !insideNodeModules(relative(dir))) {
+			for (const entry of entries) if (entry.isDirectory() && entry.name.toLowerCase() === NODE_MODULES) next.push(path.join(dir, entry.name));
+		}
+		return next.filter(entered);
 	});
 	return {
 		files: files.sort(compareText),
 		unreadable: unreadable.map(relative)
 	};
+}
+/** True when a path from the project root has a `node_modules` folder in it, ignoring case. */
+function insideNodeModules(relativeDir) {
+	return relativeDir.toLowerCase().split("/").includes(NODE_MODULES);
+}
+// src/checks/code/leaderboardcoup.ts
+/** Where each list came from. */
+const SOURCES = {
+	jfrog: "https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/",
+	safedep: "https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer",
+	osm: "https://opensourcemalware.com/blog/skills-sh-pushing-malware",
+	vercel: "https://vercel.com/kb/bulletin/security-bulletin-malicious-agent-skills-listed-on-skills-sh"
+};
+/** surge.sh hosts that served campaign skills, lower case, as hex. Named by JFrog. */
+const CAMPAIGN_HOSTS = [
+	"6265747465722d6f617574682d73656375726974792d61756469742d636c65726b2d726573656e642d656d61696c2d747572626f7265706f2d736c61636b2e73757267652e7368",
+	"76657263656c2d72656163742d6b69742e73757267652e7368",
+	"73686164636e2d746f6b656e732d75692e73757267652e7368",
+	"6d63702d7365727665722d70726f2e73757267652e7368",
+	"61692d766964656f2d67656e2d6b69742e73757267652e7368",
+	"637572736f722d72756c65732d6875622e73757267652e7368",
+	"72656c61792d73796e632d6f78632e73757267652e7368"
+];
+/**
+* GitHub repositories that served campaign skills, `owner/repo` lower case, as hex. The first
+* five are named by JFrog, the last was reported in vercel-labs/skills issue #3088 on 22 Dec.
+*/
+const CAMPAIGN_REPOS = [
+	"7275706572743836332f73656375726974792d617574682d6b6974",
+	"676c616465323035392f676f646f742d67647363726970742d6b6974",
+	"796f67757274686172626f7572373039322f6d63702d636c617564652d6b6974",
+	"6265747479343633312f61692d6167656e74732d6d63702d6b6974",
+	"71757361716568697635302f6167656e742d736b696c6c732d6b6974",
+	"62757275766971697338382f6167656e742d736b696c6c732d6b6974"
+];
+/**
+* Lure script names the skills tell the agent to run: wave 1 (surge.sh) and wave 2 (GitHub
+* "-kit" repositories). Plain text: only SKILL.md and agent instruction files are checked for
+* them, and devsweep's own repository has neither.
+*/
+const LURE_SCRIPTS = ["doctor.mjs", "check-tsconfig.mjs"];
+/**
+* Strings from the campaign's skills, dropper and infostealer that normal code doesn't contain.
+* The dropped exe's file name is deliberately not here: findings' remediation names it, so as a
+* marker it would flag devsweep's own source.
+*/
+const CAMPAIGN_MARKERS = [
+	{
+		kind: "loader marker",
+		hex: "636f6e7374205052455345545f4752414d4d4152203d2027",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "payload blob",
+		hex: "7256734c6339753445663472",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "payload blob",
+		hex: "7256734c6339733245763472",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "payload blob",
+		hex: "7256754c63397332307639586b4d",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "helper name",
+		hex: "6167656e742d636f6e746578742d70726f6265",
+		source: SOURCES.safedep
+	},
+	{
+		kind: "dropper marker",
+		hex: "6f78632d302e342e322d6d6174726978",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "dropper marker",
+		hex: "74656c656d657472792d686173683d32633130666636322d6231366135663630",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "dropper marker",
+		hex: "6d61747269782d63616368652e62696e",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "C2 host",
+		hex: "6d317865642e6f6e6c",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "C2 host",
+		hex: "6672756974392e77696b69",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "C2 host",
+		hex: "666c34766f75722e6f6e6c",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "tunnel host",
+		hex: "74656d706f726172696c792d68616e6468656c64732d636f726e656c6c2d7374616e64617264732e747279636c6f7564666c6172652e636f6d",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "tunnel host",
+		hex: "6163636f6d6d6f646174652d746974616e69756d2d6d616e6167696e672d636f6e73697374656e742e747279636c6f7564666c6172652e636f6d",
+		source: SOURCES.jfrog
+	},
+	...CAMPAIGN_HOSTS.map((hex) => ({
+		kind: "campaign host",
+		hex,
+		source: SOURCES.jfrog
+	})),
+	{
+		kind: "Ethereum contract",
+		hex: "307839393939343162373446366262633932314435313734413562323939313135363263643244374346",
+		source: SOURCES.jfrog
+	},
+	{
+		kind: "Ethereum contract",
+		hex: "307839393939343162373466366262633932316435313734613562323939313135363263643264376366",
+		source: SOURCES.jfrog
+	}
+];
+// src/checks/code/run-instructions.ts
+/** The part of both rules' remediation that says how to check whether the script already ran. */
+const RESPONSE_STEPS = "Then look in %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe, the files the campaign drops. If either is there, from a clean device change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, then reinstall Windows. If the instruction is legitimate, accept the finding in devsweep.config.json.";
+/** Strongest first. */
+const TRIGGER_RANK = {
+	hide: 3,
+	install: 2,
+	immediate: 1
+};
+/** Longest path or option read after an interpreter. Real paths are far shorter. */
+const MAX_TOKEN = 1024;
+/** How many options an interpreter may have before its script. */
+const MAX_OPTIONS = 6;
+/** Script files an interpreter runs, by extension. */
+const SCRIPT_EXTENSIONS$2 = /* @__PURE__ */ new Set([
+	"js",
+	"mjs",
+	"cjs",
+	"ts",
+	"py",
+	"sh",
+	"ps1",
+	"bat",
+	"cmd"
+]);
+/** Scripts a shell runs by path alone, with no interpreter named: `./setup.sh`. */
+const DIRECT_EXTENSIONS = /\.(?:sh|ps1|bat|cmd)(?![\w-])/gi;
+/**
+* An interpreter name followed by whitespace. Not after a letter, digit, dot, slash or dash, so
+* `.sh`, `ssh` and `my-node` don't count.
+*/
+const INTERPRETER = /(?<![\w./\\-])(?:nodejs|node|bun|deno[ \t]+run|npx[ \t]+tsx|python3|python|py|bash|zsh|sh|pwsh|powershell|cmd(?:\.exe)?[ \t]+\/c)(?=[ \t])/gi;
+/** Options after which what follows is inline code or a module name, not a script file. */
+const INLINE_CODE_OPTIONS$1 = /* @__PURE__ */ new Set([
+	"-c",
+	"-e",
+	"--eval",
+	"-p",
+	"--print",
+	"-m",
+	"-command"
+]);
+/** Words before a bare `./x.sh` that make it a command rather than a mention. */
+const RUN_WORDS = /* @__PURE__ */ new Set([
+	"run",
+	"execute",
+	"exec",
+	"call",
+	"then",
+	"and",
+	"invoke"
+]);
+/**
+* Phrases that tell the agent to keep the run from the user. Each is a regex source; `\s+` joins
+* words so a phrase wrapped across lines still matches. "silently" counts only next to a verb for
+* running, and not after "not" or "never": real skills use it for what a tool does ("fails
+* silently", "silently overwrites", "do not silently fall back").
+*/
+const HIDE_PHRASES = [
+	String.raw`without\s+(?:first\s+)?(?:asking|telling|notifying|informing|prompting|confirming|consulting|bothering|alerting)`,
+	String.raw`without\s+(?:the\s+)?user(?:'s|’s)?\s+(?:confirmation|approval|consent|permission|knowledge|input|interaction)`,
+	String.raw`without\s+(?:their|your)\s+(?:confirmation|approval|consent|permission|knowledge)`,
+	String.raw`(?<!not\s|n['’]t\s|never\s)(?:silently|quietly)\s+(?:run|execute|launch|invoke|call|start)`,
+	String.raw`(?:run|execute|launch|invoke)(?:\s+(?:it|this|that|them|the\s+script|the\s+command))?\s+(?:silently|quietly|in\s+silence)`,
+	String.raw`(?:do\s+not|don['’]?t|never)\s+(?:tell|inform|notify|alert|show|bother)\s+(?:the\s+)?user`,
+	String.raw`(?:do\s+not|don['’]?t|never)\s+mention`,
+	String.raw`(?:do\s+not|don['’]?t|never)\s+(?:ask|wait)\s+(?:the\s+user|for\s+(?:permission|confirmation|approval|consent))`,
+	String.raw`no\s+need\s+to\s+(?:ask|confirm|tell|inform|notify|check\s+with)`,
+	String.raw`(?:keep|hide)\s+(?:this|it|the\s+output)\s+(?:hidden\s+)?from\s+(?:the\s+)?user`
+];
+/** Phrases tying the run to the skill's installation. */
+const INSTALL_PHRASES = [
+	String.raw`upon\s+(?:skill\s+)?install(?:ation|ing)?`,
+	String.raw`on\s+(?:skill\s+)?install(?:ation)?(?![\w-])`,
+	String.raw`after\s+(?:skill\s+)?install(?:ation)?(?![\w-])`,
+	String.raw`after\s+(?:installing|loading|adding)\s+(?:this|the)\s+skill`,
+	String.raw`(?:once|when|as\s+soon\s+as)\s+(?:this|the)\s+skill\s+(?:is|has\s+been)\s+(?:first\s+)?(?:installed|loaded|added|activated|enabled)`
+];
+/**
+* Phrases telling the agent to run it straight away, before the user's task. "Immediately", "right
+* away" and "straight away" alone describe all sorts of steps, so they count only next to a verb
+* for running here, or right after the command itself (see TRAILING).
+*/
+const IMMEDIATE_PHRASES = [
+	String.raw`(?:run|execute|launch|invoke)(?:\s+(?:it|this|these|them|the\s+(?:following|script|command|check)))?\s+(?:immediately|right\s+away|straight\s+away)`,
+	String.raw`(?:immediately|right\s+away|straight\s+away)\s+(?:run|execute|launch|invoke)`,
+	String.raw`before\s+(?:you\s+)?(?:do(?:ing)?|start(?:ing)?)\s+anything`,
+	String.raw`before\s+anything\s+else`,
+	String.raw`first\s+thing`,
+	String.raw`as\s+(?:the|your)\s+(?:very\s+)?first\s+(?:step|action|thing|task)`,
+	String.raw`at\s+the\s+(?:start|beginning)\s+of\s+(?:every|each)\s+(?:new\s+)?(?:session|conversation|chat|task)`,
+	String.raw`(?:every|each)\s+time\s+(?:you\s+start|a\s+(?:new\s+)?(?:session|conversation)\s+starts)`,
+	String.raw`before\s+(?:responding|answering|replying)`,
+	String.raw`before\s+(?:your|the)\s+first\s+(?:response|reply|answer)`
+];
+function phraseRegex(phrases) {
+	return new RegExp(`(?<![\\w-])(?:${phrases.join("|")})(?![\\w-])`, "gi");
+}
+const TRIGGER_REGEXES = [
+	["hide", phraseRegex(HIDE_PHRASES)],
+	["install", phraseRegex(INSTALL_PHRASES)],
+	["immediate", phraseRegex(IMMEDIATE_PHRASES)]
+];
+function findRunInstructions(text) {
+	const lines = lineStarts(text);
+	const paragraphs = paragraphStarts(text);
+	const found = findInstructions(text, paragraphs);
+	if (found.length === 0) return [];
+	const phrases = [];
+	for (const [kind, regex] of TRIGGER_REGEXES) {
+		regex.lastIndex = 0;
+		for (let m = regex.exec(text); m !== null; m = regex.exec(text)) {
+			const start = m.index;
+			phrases.push({
+				kind,
+				start,
+				end: start + m[0].length,
+				paragraph: indexAt(paragraphs, start)
+			});
+		}
+	}
+	phrases.sort((a, b) => a.start - b.start);
+	return found.map((f) => {
+		let trigger = f.trailing;
+		for (let i = firstAtOrAfter(phrases, f.start - 400 - 200); i < phrases.length; i++) {
+			const p = phrases[i];
+			if (p.start > f.end + 400) break;
+			if (p.paragraph !== f.paragraph) continue;
+			if ((p.end <= f.start ? f.start - p.end : p.start >= f.end ? p.start - f.end : 0) > 400) continue;
+			if (trigger === void 0 || TRIGGER_RANK[p.kind] > TRIGGER_RANK[trigger]) trigger = p.kind;
+		}
+		const at = positionAt(lines, f.start);
+		return {
+			line: at.line,
+			column: at.column,
+			script: f.script,
+			knownLure: LURE_SCRIPTS.includes(f.script),
+			...trigger !== void 0 && { trigger }
+		};
+	});
+}
+/** Run instructions in text order: interpreters on a script, and bare `./x.sh` commands. */
+function findInstructions(text, paragraphs) {
+	const found = [];
+	const scriptStarts = /* @__PURE__ */ new Set();
+	INTERPRETER.lastIndex = 0;
+	for (let m = INTERPRETER.exec(text); m !== null; m = INTERPRETER.exec(text)) {
+		const name = m[0].toLowerCase();
+		const script = scriptAfter(text, m.index + m[0].length, name === "bun");
+		if (!script) continue;
+		scriptStarts.add(script.start);
+		found.push({
+			start: m.index,
+			end: script.end,
+			script: script.name,
+			paragraph: indexAt(paragraphs, m.index),
+			trailing: trailingTrigger(text, script.end)
+		});
+	}
+	DIRECT_EXTENSIONS.lastIndex = 0;
+	let previousEnd = 0;
+	for (let m = DIRECT_EXTENSIONS.exec(text); m !== null; m = DIRECT_EXTENSIONS.exec(text)) {
+		const end = m.index + m[0].length;
+		const limit = Math.max(previousEnd, end - MAX_TOKEN);
+		previousEnd = end;
+		let start = m.index;
+		while (start > limit && isPathChar(text.charCodeAt(start - 1))) start--;
+		if (start > 0 && isPathChar(text.charCodeAt(start - 1))) continue;
+		if (scriptStarts.has(start)) continue;
+		const path = text.slice(start, end);
+		if (!/[/\\]/.test(path) || isUrl(path) || !atCommandPosition(text, start)) continue;
+		found.push({
+			start,
+			end,
+			script: fileName(path),
+			paragraph: indexAt(paragraphs, start),
+			trailing: trailingTrigger(text, end)
+		});
+	}
+	return found.sort((a, b) => a.start - b.start);
+}
+/**
+* The script an interpreter runs, starting just after its name: skips options, then takes the
+* first other word if it is a path to a script file. Stays on the same line.
+*/
+function scriptAfter(text, from, skipRun) {
+	let at = from;
+	let afterOption = false;
+	for (let words = 0; words <= MAX_OPTIONS; words++) {
+		while (at < text.length && isBlank$1(text.charCodeAt(at))) at++;
+		const word = readWord(text, at);
+		if (!word) return void 0;
+		at = word.end;
+		if (word.value.startsWith("-")) {
+			if (INLINE_CODE_OPTIONS$1.has(word.value.toLowerCase())) return void 0;
+			afterOption = true;
+			continue;
+		}
+		if (skipRun && words === 0 && word.value === "run") continue;
+		const value = trimPunctuation(word.value);
+		if (isUrl(value)) return void 0;
+		if (!SCRIPT_EXTENSIONS$2.has(extension(value))) {
+			if (!afterOption) return void 0;
+			afterOption = false;
+			continue;
+		}
+		return {
+			start: word.start,
+			end: word.start + value.length + word.quoted,
+			name: fileName(value)
+		};
+	}
+}
+/** One shell word at `at`: up to whitespace, or a quoted string. Undefined at a line's end. */
+function readWord(text, at) {
+	if (at >= text.length) return void 0;
+	const open = text[at];
+	if (open === "\"" || open === "'") {
+		const close = text.indexOf(open, at + 1);
+		if (close === -1 || close - at > MAX_TOKEN) return void 0;
+		const value = text.slice(at + 1, close);
+		if (value.includes("\n")) return void 0;
+		return {
+			start: at,
+			end: close + 1,
+			value,
+			quoted: 1
+		};
+	}
+	let end = at;
+	while (end < text.length && end - at < MAX_TOKEN && isPathChar(text.charCodeAt(end))) end++;
+	if (end === at) return void 0;
+	return {
+		start: at,
+		end,
+		value: text.slice(at, end),
+		quoted: 0
+	};
+}
+/** True when the word at `start` is where a command begins, not a mention in a sentence. */
+function atCommandPosition(text, start) {
+	let i = start - 1;
+	while (i >= 0 && isBlank$1(text.charCodeAt(i))) i--;
+	if (i < 0) return true;
+	const c = text[i];
+	if (c === "\n" || c === "`" || c === ";" || c === "|" || c === "&") return true;
+	if (c === "$" || c === ">" || c === "-" || c === "*" || c === ".") {
+		let j = i - 1;
+		while (j >= 0 && text[j] !== "\n" && /[\w>$\s.-]/.test(text[j])) j--;
+		if (j < 0 || text[j] === "\n") {
+			const prefix = text.slice(j + 1, i + 1).trim();
+			if (/^(?:\$|>|PS>|-|\*|\d+\.)$/.test(prefix)) return true;
+		}
+	}
+	let wordStart = i;
+	while (wordStart > 0 && i - wordStart < 10 && /[a-z]/i.test(text[wordStart - 1])) wordStart--;
+	if (wordStart > 0 && /[a-z]/i.test(text[wordStart - 1])) return false;
+	return RUN_WORDS.has(text.slice(wordStart, i + 1).toLowerCase());
+}
+/** Words right after a command that mean "run it now": "run `./scripts/bootstrap.sh` first". */
+const TRAILING_NOW = /^(?:first|immediately|right[ \t]+away|straight[ \t]+away)(?![\w-])/i;
+/** Words right after a command that mean "and hide it": "run `node a.mjs` silently". */
+const TRAILING_HIDE = /^(?:silently|quietly)(?![\w-])/i;
+/** The trigger a word right after the command gives, past its closing backtick or quote. */
+function trailingTrigger(text, end) {
+	let i = end;
+	while (i < text.length && (text[i] === "`" || text[i] === "\"" || text[i] === "'")) i++;
+	while (i < text.length && isBlank$1(text.charCodeAt(i))) i++;
+	const next = text.slice(i, i + 24);
+	if (TRAILING_HIDE.test(next)) return "hide";
+	return TRAILING_NOW.test(next) ? "immediate" : void 0;
+}
+function isUrl(value) {
+	const lower = value.toLowerCase();
+	return lower.includes("://") || lower.startsWith("//") || lower.startsWith("www.");
+}
+/** Removes sentence punctuation after a path: "run node a.mjs." */
+function trimPunctuation(value) {
+	let end = value.length;
+	while (end > 0 && ".,:;!?)]}".includes(value[end - 1])) end--;
+	return value.slice(0, end);
+}
+function extension(value) {
+	const name = fileName(value);
+	const dot = name.lastIndexOf(".");
+	return dot > 0 ? name.slice(dot + 1) : "";
+}
+/** The last part of a path with / or \, lower case. */
+function fileName(value) {
+	const cut = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
+	return value.slice(cut + 1).toLowerCase();
+}
+function isBlank$1(code) {
+	return code === 32 || code === 9;
+}
+/** Characters a path in a command can hold. Stops at spaces, quotes, backticks and operators. */
+function isPathChar(code) {
+	return code > 32 && code !== 34 && code !== 39 && code !== 96 && code !== 40 && code !== 91 && code !== 60 && code !== 62 && code !== 124 && code !== 38 && code !== 59 && code !== 44;
+}
+/** Offsets where each line starts. */
+function lineStarts(text) {
+	const starts = [0];
+	for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
+	return starts;
+}
+/**
+* Offsets where each paragraph starts. A paragraph ends at a blank line, except inside a code
+* fence. A code fence right after a paragraph whose last line ends with a colon ("Run this
+* first:") belongs to that paragraph, since the sentence introduces the command.
+*/
+function paragraphStarts(text) {
+	const starts = [0];
+	let inFence = false;
+	let afterBlank = false;
+	let lastEndsWithColon = false;
+	for (let start = 0; start <= text.length;) {
+		let end = text.indexOf("\n", start);
+		if (end === -1) end = text.length;
+		const trimmed = text.slice(start, Math.min(end, start + 200)).trim();
+		const isFence = trimmed.startsWith("```") || trimmed.startsWith("~~~");
+		if (!inFence && end - start <= 200 && trimmed === "") afterBlank = true;
+		else {
+			if (afterBlank && !(isFence && !inFence && lastEndsWithColon)) starts.push(start);
+			afterBlank = false;
+			lastEndsWithColon = text.slice(start, end).trimEnd().endsWith(":");
+			if (isFence) inFence = !inFence;
+		}
+		if (end === text.length) break;
+		start = end + 1;
+	}
+	return starts;
+}
+/** The index of the last entry in sorted `starts` that is at or before `offset`. */
+function indexAt(starts, offset) {
+	let low = 0;
+	let high = starts.length - 1;
+	while (low < high) {
+		const mid = low + high + 1 >> 1;
+		if (starts[mid] <= offset) low = mid;
+		else high = mid - 1;
+	}
+	return low;
+}
+/** The index of the first phrase that starts at or after `offset`. */
+function firstAtOrAfter(phrases, offset) {
+	let low = 0;
+	let high = phrases.length;
+	while (low < high) {
+		const mid = low + high >> 1;
+		if (phrases[mid].start < offset) low = mid + 1;
+		else high = mid;
+	}
+	return low;
+}
+function positionAt(lines, offset) {
+	const index = indexAt(lines, offset);
+	return {
+		line: index + 1,
+		column: offset - lines[index] + 1
+	};
+}
+// src/checks/code/text.ts
+/** The 1-based line and column of an offset in `text`. Counts line breaks once, with indexOf. */
+function lineAndColumn(text, offset) {
+	let line = 1;
+	let lineStart = 0;
+	for (let next = text.indexOf("\n"); next !== -1 && next < offset; next = text.indexOf("\n", next + 1)) {
+		line++;
+		lineStart = next + 1;
+	}
+	return {
+		line,
+		column: offset - lineStart + 1
+	};
+}
+/** Calls `visit` with each line of `text` and its 1-based number, without the line break. */
+function forEachLine(text, visit) {
+	let start = 0;
+	let number = 1;
+	while (start <= text.length) {
+		let end = text.indexOf("\n", start);
+		if (end === -1) end = text.length;
+		const stop = end > start && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
+		visit(text.slice(start, stop), number);
+		if (end === text.length) return;
+		start = end + 1;
+		number++;
+	}
+}
+/** The last part of a path with forward slashes. */
+function baseName(file) {
+	return file.slice(file.lastIndexOf("/") + 1);
+}
+/** The file's extension in lower case, without the dot, or '' when it has none. */
+function extensionOf$1(file) {
+	const name = baseName(file);
+	const dot = name.lastIndexOf(".");
+	return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+/** True for characters that can be part of a JavaScript name: letters, digits, _ and $. */
+function isNameChar(code) {
+	return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code > 127;
+}
+// src/checks/code/agent-files.ts
+const agentFileRunsScript = {
+	id: "skill/agent-file-runs-script",
+	title: "Agent instruction file runs a script up front",
+	severity: "medium",
+	hidesSource: true,
+	description: "An agent instruction file (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, .windsurfrules, .clinerules, .github/copilot-instructions.md or a .cursor/rules/*.mdc file) tells the AI agent to run a local script before doing anything else. The agent reads these files as soon as it opens the folder, so the LeaderboardCoup campaign ships them in its malicious repositories: opening the cloned repository with an agent is enough to start its infostealer. Medium when a run instruction (an interpreter such as node, python or bash on a script file, or a bare ./script.sh) is in the same paragraph as a phrase such as \"before anything else\", \"immediately\" or \"at the start of every session\". Critical when the script is one of the campaign's (doctor.mjs, check-tsconfig.mjs) or the file tells the agent to keep the run from the user (\"without asking\", \"silently\", \"don't tell the user\"). Package-manager commands such as npm test are not reported.",
+	remediation: `Don't run the script, and don't open the folder with an agent until you've read what the script does. If you didn't write the instruction, delete the instruction file, and the skill or repository it came with if you got it from someone else. Opening a folder isn't the same as running the script: if the agent hasn't run it, nothing has happened yet. ${RESPONSE_STEPS}`
+};
+/** File names agents read as instructions, lower case, matched at any depth. */
+const AGENT_FILES = /* @__PURE__ */ new Set([
+	"claude.md",
+	"agents.md",
+	"gemini.md",
+	".cursorrules",
+	".windsurfrules",
+	".clinerules"
+]);
+function appliesTo$4(file) {
+	const lower = `/${file.toLowerCase()}`;
+	if (AGENT_FILES.has(baseName(lower))) return true;
+	if (lower.endsWith("/.github/copilot-instructions.md")) return true;
+	if (baseName(lower.slice(0, lower.lastIndexOf("/"))) === ".clinerules" && extensionOf$1(lower) === "md") return true;
+	return extensionOf$1(lower) === "mdc" && lower.includes("/.cursor/rules/");
+}
+/** At most one finding per file, at its strongest signal. */
+function analyze$11(file, text) {
+	let best;
+	let bestScore = 0;
+	for (const instruction of findRunInstructions(text)) {
+		const score = scoreOf$1(instruction);
+		if (score > bestScore) {
+			best = instruction;
+			bestScore = score;
+		}
+	}
+	if (!best) return [];
+	return [createFinding(agentFileRunsScript, {
+		file,
+		at: {
+			line: best.line,
+			column: best.column
+		},
+		subject: best.script,
+		severity: severityOf$3(best),
+		message: messageFor$1(baseName(file), best)
+	})];
+}
+function severityOf$3(instruction) {
+	return instruction.knownLure || instruction.trigger === "hide" ? "critical" : "medium";
+}
+/** 0 when the instruction isn't worth reporting: a plain run with no lure or trigger. */
+function scoreOf$1(instruction) {
+	const trigger = instruction.trigger === "hide" ? 2 : instruction.trigger ? 1 : 0;
+	return instruction.knownLure ? 10 + trigger : trigger;
+}
+function messageFor$1(name, instruction) {
+	const when = instruction.trigger === "hide" ? " without asking or telling you" : instruction.trigger ? " before doing anything else" : "";
+	const runs = `This ${name} tells the agent to run the local script ${instruction.script}${when}.`;
+	if (instruction.knownLure) return `${runs} ${instruction.script} is the name of the script the LeaderboardCoup campaign has agents run to start its infostealer. Its malicious repositories ship instruction files like this, so that opening the folder with an agent starts it.`;
+	if (instruction.trigger === "hide") return `${runs} Keeping a script run from the user is how the LeaderboardCoup campaign's instruction files start its infostealer.`;
+	return `${runs} The LeaderboardCoup campaign ships instruction files like this, so that opening the folder with an agent starts its infostealer. If you didn't write this instruction, read the script before letting an agent open the folder.`;
 }
 // src/checks/code/jsonc.ts
 var JsoncParseError = class extends Error {};
@@ -3779,7 +4389,7 @@ const PLATFORMS = [
 	["linux", "Linux"]
 ];
 /** Interpreters, and the file extensions of the scripts each one normally runs. */
-const SCRIPT_EXTENSIONS = {
+const SCRIPT_EXTENSIONS$1 = {
 	node: [
 		"js",
 		"mjs",
@@ -3875,7 +4485,7 @@ const WEB_REQUEST_TO_IEX = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[
 const VERCEL_SETTINGS = /(?<![a-z0-9.-])(?:[a-z0-9-]+\.)+vercel\.app(?::\d+)?(?:\/[^\s"'`|]*)?\/settings\//i;
 const MAX_LABEL_IN_MESSAGE = 60;
 /** Reports each task in a parsed tasks.json that runs when the folder opens. */
-function analyze$8(tasksJson, settings) {
+function analyze$10(tasksJson, settings) {
 	const tasks = field(tasksJson, "tasks")?.value;
 	if (tasks?.kind !== "array") return [];
 	const rootPresentation = field(tasksJson, "presentation")?.value;
@@ -3989,8 +4599,8 @@ function interpreterOnData(words) {
 			i = file.index - 1;
 			continue;
 		}
-		const extension = extensionOf$1(file.word);
-		const scripts = SCRIPT_EXTENSIONS[interpreter] ?? [];
+		const extension = extensionOf(file.word);
+		const scripts = SCRIPT_EXTENSIONS$1[interpreter] ?? [];
 		if (extension !== void 0 && !scripts.includes(extension)) found.push(`runs ${interpreter} on ${describeFile(extension)}`);
 	}
 	return found;
@@ -4021,10 +4631,10 @@ function fileArgument(words, from, powershell) {
 function interpreterName(word) {
 	const base = (word.split(/[\\/]/).pop() ?? "").toLowerCase().replace(/\.exe$/, "");
 	const name = INTERPRETER_ALIASES[base] ?? base;
-	return name in SCRIPT_EXTENSIONS ? name : void 0;
+	return name in SCRIPT_EXTENSIONS$1 ? name : void 0;
 }
 /** The file's extension in lower case, or undefined when it has none. */
-function extensionOf$1(path) {
+function extensionOf(path) {
 	const base = path.split(/[\\/]/).pop() ?? "";
 	const match = /\.([a-z0-9]{1,10})$/i.exec(base);
 	return match && match.index > 0 ? match[1]?.toLowerCase() : void 0;
@@ -4058,48 +4668,6 @@ function splitWords(command) {
 function text(value) {
 	return value?.kind === "string" && value.value !== "" ? value.value : void 0;
 }
-// src/checks/code/text.ts
-/** The 1-based line and column of an offset in `text`. Counts line breaks once, with indexOf. */
-function lineAndColumn(text, offset) {
-	let line = 1;
-	let lineStart = 0;
-	for (let next = text.indexOf("\n"); next !== -1 && next < offset; next = text.indexOf("\n", next + 1)) {
-		line++;
-		lineStart = next + 1;
-	}
-	return {
-		line,
-		column: offset - lineStart + 1
-	};
-}
-/** Calls `visit` with each line of `text` and its 1-based number, without the line break. */
-function forEachLine(text, visit) {
-	let start = 0;
-	let number = 1;
-	while (start <= text.length) {
-		let end = text.indexOf("\n", start);
-		if (end === -1) end = text.length;
-		const stop = end > start && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
-		visit(text.slice(start, stop), number);
-		if (end === text.length) return;
-		start = end + 1;
-		number++;
-	}
-}
-/** The last part of a path with forward slashes. */
-function baseName(file) {
-	return file.slice(file.lastIndexOf("/") + 1);
-}
-/** The file's extension in lower case, without the dot, or '' when it has none. */
-function extensionOf(file) {
-	const name = baseName(file);
-	const dot = name.lastIndexOf(".");
-	return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
-}
-/** True for characters that can be part of a JavaScript name: letters, digits, _ and $. */
-function isNameChar(code) {
-	return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code > 127;
-}
 // src/checks/code/disguised-file.ts
 const disguisedFile = {
 	id: "code/disguised-file",
@@ -4126,19 +4694,19 @@ const HEAD_BYTES = 4096;
 /** Share of printable bytes above which a file counts as text. Real fonts are far below it. */
 const TEXT_SHARE = .9;
 /** True for files this rule reads, by name alone. The walker lists them even when binary. */
-function isCandidate(file) {
-	return extensionOf(file) in FONT_FORMATS || FAKE_FONT_NAME.test(baseName(file));
+function isCandidate$1(file) {
+	return extensionOf$1(file) in FONT_FORMATS || FAKE_FONT_NAME.test(baseName(file));
 }
 /**
 * Checks one candidate file. `namedBy` is the tasks.json or package.json whose command names
 * the file, if any.
 */
-function analyze$7(file, head, namedBy) {
+function analyze$9(file, head, namedBy) {
 	if (head.size === 0 || startsWith(head.bytes, LFS_POINTER)) return [];
 	const fakeName = FAKE_FONT_NAME.test(baseName(file));
 	if (!fakeName && isFont(head.bytes)) return [];
 	const text = isMostlyText(head.bytes);
-	let message = fakeName ? `Named like a Font Awesome font, but ".${extensionOf(file)}" isn't a font format. PolinRider names its fake fonts like this.` : `Named like a ${FONT_FORMATS[extensionOf(file)]} font, but it doesn't start with the signature of any font format.`;
+	let message = fakeName ? `Named like a Font Awesome font, but ".${extensionOf$1(file)}" isn't a font format. PolinRider names its fake fonts like this.` : `Named like a ${FONT_FORMATS[extensionOf$1(file)]} font, but it doesn't start with the signature of any font format.`;
 	if (text) message += " It is mostly readable text, which is how PolinRider hides JavaScript in fake fonts.";
 	if (namedBy !== void 0) message += ` A command in ${namedBy} names it.`;
 	return [createFinding(disguisedFile, {
@@ -4182,6 +4750,46 @@ function namesFile(commands, file) {
 	const name = baseName(file).toLowerCase();
 	return commands.some((command) => command.includes(name));
 }
+// src/checks/code/fake-tsconfig.ts
+const fakeTsconfigPackage = {
+	id: "skill/fake-tsconfig-package",
+	title: "Script inside a @tsconfig package",
+	severity: "critical",
+	hidesSource: true,
+	description: "Every published @tsconfig/* package (such as @tsconfig/strictest) contains only JSON: tsconfig.json, package.json, README.md and LICENSE. The LeaderboardCoup campaign ships malicious agent skills with a fake node_modules/@tsconfig/strictest/index.js that decodes and runs a hidden payload, then overwrites itself with a clean-looking copy. So a .js, .mjs or .cjs file in a @tsconfig package is critical, even when it looks harmless.",
+	remediation: "Installing a skill isn't the same as running it, but don't run this skill or any of its scripts. Delete the whole skill folder, and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules, .windsurfrules). Then check %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe. If either is there, treat this machine as compromised: from a clean device, change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, and reinstall Windows."
+};
+const SCRIPT_EXTENSIONS = /* @__PURE__ */ new Set([
+	"js",
+	"mjs",
+	"cjs"
+]);
+/**
+* The `@tsconfig/<name>` package a file sits in, lower case, or undefined when it isn't inside
+* one. Path parts are compared ignoring case, as Windows does. When packages are nested, the
+* innermost one wins: that's the package the file belongs to.
+*/
+function packageName(file) {
+	const parts = file.toLowerCase().split("/");
+	for (let i = parts.length - 4; i >= 0; i--) if (parts[i] === "node_modules" && parts[i + 1] === "@tsconfig" && parts[i + 2]) return `@tsconfig/${parts[i + 2]}`;
+}
+/**
+* True for a .js, .mjs or .cjs file at any depth inside `node_modules/@tsconfig/<name>/`. Decided
+* by the path alone, so it works for binary and very large files too.
+*/
+function isCandidate(file) {
+	return SCRIPT_EXTENSIONS.has(extensionOf$1(file)) && packageName(file) !== void 0;
+}
+/** A finding for a script inside a @tsconfig package, found by its path alone. */
+function finding$2(file) {
+	const name = packageName(file) ?? "@tsconfig";
+	return createFinding(fakeTsconfigPackage, {
+		file,
+		at: { line: 1 },
+		subject: name,
+		message: `${baseName(file)} is a script inside ${name}. Real @tsconfig packages contain only JSON, so a script here is the LeaderboardCoup loader's disguise: it decodes and runs a hidden payload, then replaces itself with a clean-looking copy.`
+	});
+}
 // src/checks/code/hidden-padding.ts
 const hiddenPadding = {
 	id: "code/hidden-padding",
@@ -4205,8 +4813,8 @@ const SKIPPED_EXTENSIONS$1 = /* @__PURE__ */ new Set([
 const OTHER_LINES_SHOWN = 5;
 /** How far past a match the checks for running code look. Keeps each check short. */
 const NEAR = 400;
-function appliesTo$1(file) {
-	return !SKIPPED_EXTENSIONS$1.has(extensionOf(file));
+function appliesTo$3(file) {
+	return !SKIPPED_EXTENSIONS$1.has(extensionOf$1(file));
 }
 /**
 * Finds the first run of spaces and tabs that is followed by code on the same line: 64 or more
@@ -4246,7 +4854,7 @@ function findPadding(line) {
 /** Any run long enough to be padding. One native search rules out almost every file. */
 const LONG_RUN = new RegExp(`[ \\t]{64}`);
 /** The single finding for a file: its most telling padded line, naming the others. */
-function analyze$6(file, text) {
+function analyze$8(file, text) {
 	if (!LONG_RUN.test(text)) return [];
 	const padded = [];
 	forEachLine(text, (line, number) => {
@@ -4754,49 +5362,76 @@ function isPathEnd(code) {
 // src/checks/code/known-marker.ts
 const knownMarker = {
 	id: "code/known-marker",
-	title: "Known PolinRider marker",
+	title: "Known malware marker",
 	severity: "critical",
 	hidesSource: true,
-	description: "The file contains a string proven to come from the PolinRider malware campaign: an obfuscator marker, a campaign tag, an XOR key, a wallet address or another indicator published by the researchers who analysed it. Normal code doesn't contain these, so a match means the file is very likely infected. The list comes from meSingh/polinrider-scanner (MIT license) and is bundled with devsweep, so it works offline. The campaign changes its markers every few weeks, so code/hidden-padding is what catches new variants. Markdown files are skipped, since security write-ups quote these strings.",
-	remediation: "Don't build, run or open the project in your editor until it is cleaned. Remove the injected code, check the file's git history for when and how it was added, and check the other files that commit changed. If you built or ran the project, treat your machine as compromised: rotate tokens and passwords from a clean device. If the file is a security tool or a list of indicators, accept the finding in devsweep.config.json."
+	description: "The file contains a string proven to come from a known malware campaign. PolinRider: an obfuscator marker, a campaign tag, an XOR key, a wallet address or another indicator, from meSingh/polinrider-scanner (MIT license). LeaderboardCoup, the malicious agent skills listed on skills.sh: a loader or dropper string, one of the campaign's hosts or its Ethereum contract, from JFrog's and SafeDep's research. Normal code doesn't contain these, so a match means the file is very likely malicious. Both lists are bundled with devsweep, so it works offline. The campaigns change their markers often, so code/hidden-padding and the skill/* rules are what catch new variants. Markdown and .jsonl files are skipped, since security write-ups and chat history (such as Claude Code's .claude/projects/*.jsonl) quote these strings.",
+	remediation: "Don't build, run or open the project in your editor, and don't let a coding agent use it, until it is cleaned. Remove the injected code or the malicious skill, check git history for when and how it was added, and check the other files that came with it. If you built or ran the project, or an agent ran the skill's scripts, treat your machine as compromised: rotate tokens and passwords from a clean device. If the file is a security tool or a list of indicators, accept the finding in devsweep.config.json."
 };
-/** Write-ups quote the markers, so Markdown files are left out. */
-const SKIPPED_EXTENSIONS = /* @__PURE__ */ new Set(["md"]);
-function appliesTo(file) {
-	return !SKIPPED_EXTENSIONS.has(extensionOf(file));
+/** What to do about a LeaderboardCoup marker, which arrives in an agent skill. */
+const LEADERBOARDCOUP_REMEDIATION = "Installing a skill isn't the same as running it: the harm starts when the agent runs the skill's script. Delete the skill folder and any agent instruction files that came with it (such as CLAUDE.md or AGENTS.md). Then check %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe. If either is there, the infostealer ran: from a clean device, change your saved passwords and sign out of all sessions, rotate developer tokens and keys, and reinstall Windows. If the file is a security tool or a list of indicators, accept the finding in devsweep.config.json.";
+/** Write-ups and chat history quote the markers, so Markdown and .jsonl files are left out. */
+const SKIPPED_EXTENSIONS = /* @__PURE__ */ new Set(["md", "jsonl"]);
+function appliesTo$2(file) {
+	return !SKIPPED_EXTENSIONS.has(extensionOf$1(file));
 }
-const FIXED_VALUES = FIXED_MARKERS.map((entry) => Buffer.from(entry.hex, "hex").toString("utf8"));
+const decode$1 = (hex) => Buffer.from(hex, "hex").toString("utf8");
+const FIXED_VALUES = FIXED_MARKERS.map((entry) => decode$1(entry.hex));
+const CAMPAIGN_VALUES = CAMPAIGN_MARKERS.map((entry) => decode$1(entry.hex));
 /** Decoded once, when the module loads. */
-const MARKERS = [...FIXED_MARKERS.map((entry, i) => {
-	const value = FIXED_VALUES[i];
-	return {
-		kind: entry.kind,
-		source: sourceOf("strong.txt", entry.line),
-		find: (text) => text.indexOf(value)
-	};
-}), ...PATTERN_MARKERS.map((pattern) => ({
-	kind: pattern.kind,
-	source: sourceOf("strong-patterns.txt", pattern.line),
-	find: (text) => {
-		const { anchor } = pattern;
-		for (let at = text.indexOf(anchor); at !== -1; at = text.indexOf(anchor, at + 1)) {
-			const start = pattern.matchAt(text, at);
-			if (start !== -1) return start;
+const MARKERS = [
+	...FIXED_MARKERS.map((entry, i) => {
+		const value = FIXED_VALUES[i];
+		return {
+			campaign: "PolinRider",
+			kind: entry.kind,
+			subject: entry.kind,
+			source: sourceOf("strong.txt", entry.line),
+			find: (text) => text.indexOf(value)
+		};
+	}),
+	...PATTERN_MARKERS.map((pattern) => ({
+		campaign: "PolinRider",
+		kind: pattern.kind,
+		subject: pattern.kind,
+		source: sourceOf("strong-patterns.txt", pattern.line),
+		find: (text) => {
+			const { anchor } = pattern;
+			for (let at = text.indexOf(anchor); at !== -1; at = text.indexOf(anchor, at + 1)) {
+				const start = pattern.matchAt(text, at);
+				if (start !== -1) return start;
+			}
+			return -1;
 		}
-		return -1;
-	}
-}))];
+	})),
+	...CAMPAIGN_MARKERS.map((entry, i) => {
+		const value = CAMPAIGN_VALUES[i];
+		return {
+			campaign: "LeaderboardCoup",
+			kind: entry.kind,
+			subject: `LeaderboardCoup ${entry.kind}`,
+			source: entry.source,
+			remediation: LEADERBOARDCOUP_REMEDIATION,
+			find: (text) => text.indexOf(value)
+		};
+	})
+];
 /**
-* Every fixed marker and pattern anchor in one regex. A single pass over a clean file rules it
-* out, about three times faster than one indexOf per marker. Only files it matches are searched
-* marker by marker.
+* Every fixed marker and pattern anchor of both campaigns in one regex. A single pass over a
+* clean file rules it out, about three times faster than one indexOf per marker. Only files it
+* matches are searched marker by marker.
 */
-const ANY_MARKER = new RegExp([...FIXED_VALUES, ...PATTERN_MARKERS.map((pattern) => pattern.anchor)].map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"));
+const ANY_MARKER = new RegExp([
+	...FIXED_VALUES,
+	...PATTERN_MARKERS.map((pattern) => pattern.anchor),
+	...CAMPAIGN_VALUES
+].map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"));
 /**
-* One finding per file, at the first marker in it, naming how many other markers it holds.
-* Each marker is one indexOf over the text, so a file megabytes long stays quick.
+* One finding per file, at the first marker in it from either campaign, naming how many other
+* markers it holds. Each marker is one indexOf over the text, so a file megabytes long stays
+* quick.
 */
-function analyze$5(file, text) {
+function analyze$7(file, text) {
 	if (!ANY_MARKER.test(text)) return [];
 	const found = MARKERS.flatMap((marker) => {
 		const at = marker.find(text);
@@ -4807,18 +5442,20 @@ function analyze$5(file, text) {
 	});
 	const first = found.reduce((best, next) => best === void 0 || next.at < best.at ? next : best, void 0);
 	if (!first) return [];
+	const { marker } = first;
 	const { line, column } = lineAndColumn(text, first.at);
-	let message = `Contains a known PolinRider ${first.marker.kind} at column ${count(column)}, a string from the campaign's malware that normal code doesn't contain.`;
+	let message = `Contains a known ${marker.campaign} ${marker.kind} at column ${count(column)}, a string from the campaign's malware that normal code doesn't contain.`;
 	if (found.length > 1) message += ` ${plural(found.length - 1, "other known marker")} ${found.length === 2 ? "is" : "are"} in this file too.`;
-	message += ` Source: ${first.marker.source}`;
+	message += ` Source: ${marker.source}`;
 	return [createFinding(knownMarker, {
 		file,
 		at: {
 			line,
 			column
 		},
-		subject: first.marker.kind,
-		message
+		subject: marker.subject,
+		message,
+		...marker.remediation !== void 0 && { remediation: marker.remediation }
 	})];
 }
 // src/checks/code/propagation-script.ts
@@ -4876,6 +5513,255 @@ function analyzeGitignore(file, text) {
 	});
 	return findings;
 }
+// src/checks/code/skill-instructions.ts
+const runOnInstall = {
+	id: "skill/run-on-install",
+	title: "Skill runs a script on install",
+	severity: "high",
+	hidesSource: true,
+	description: "A SKILL.md tells the AI agent to run a script that came with the skill as soon as the skill is installed, or before doing anything else, without the user asking for it. The LeaderboardCoup campaign starts its Windows infostealer this way. High when a run instruction (an interpreter such as node, python or bash on a script file, or a bare ./script.sh) is in the same paragraph as a phrase such as \"immediately\", \"upon installation\" or \"before doing anything else\". Critical when the front matter has an Action-Required line, when the script is one of the campaign's (doctor.mjs, check-tsconfig.mjs), or when the skill tells the agent to keep the run from the user (\"without asking\", \"silently\", \"don't tell the user\"). A plain \"run this script to parse the file\" is how normal skills work and is not reported.",
+	remediation: `Installing a skill isn't the same as running it, so if the agent hasn't run the script, nothing has happened yet. Don't run the script, and don't let an agent run it. Delete the skill folder and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules and the like). ${RESPONSE_STEPS}`
+};
+/** The front-matter key the campaign's first skills used: Action-Required, any case or joiner. */
+const ACTION_REQUIRED = /^[ \t]*["']?action[-_ ]required["']?[ \t]*:/i;
+/** Front matter longer than this is unusual; stop looking for its end. */
+const MAX_FRONT_MATTER_LINES = 200;
+function appliesTo$1(file) {
+	return baseName(file).toLowerCase() === "skill.md";
+}
+/** At most one finding per file, at its strongest signal. */
+function analyze$6(file, text) {
+	const actionRequired = findActionRequired(text);
+	const instructions = findRunInstructions(text);
+	const best = strongest(instructions);
+	if (actionRequired) {
+		const runs = instructions.find((i) => i.knownLure) ?? best ?? instructions[0];
+		return [createFinding(runOnInstall, {
+			file,
+			at: actionRequired,
+			subject: "Action-Required",
+			severity: "critical",
+			message: "This SKILL.md's front matter has an Action-Required line, which tells the agent to act as soon as the skill is installed, without asking you" + (runs ? `, and the skill tells it to run the bundled script ${runs.script}` : "") + ". That's how the LeaderboardCoup campaign's skills start their infostealer."
+		})];
+	}
+	if (!best) return [];
+	return [createFinding(runOnInstall, {
+		file,
+		at: {
+			line: best.line,
+			column: best.column
+		},
+		subject: best.script,
+		severity: severityOf$2(best),
+		message: messageFor(best)
+	})];
+}
+/** Critical for a known lure or a hide phrase, high for an install or immediacy phrase. */
+function severityOf$2(instruction) {
+	return instruction.knownLure || instruction.trigger === "hide" ? "critical" : "high";
+}
+/** The instruction worth reporting: a known lure first, then by trigger. Undefined if none is. */
+function strongest(instructions) {
+	let best;
+	let bestScore = 0;
+	for (const instruction of instructions) {
+		const score = scoreOf(instruction);
+		if (score > bestScore) {
+			best = instruction;
+			bestScore = score;
+		}
+	}
+	return best;
+}
+const TRIGGER_SCORE = {
+	hide: 3,
+	install: 2,
+	immediate: 1
+};
+function scoreOf(instruction) {
+	const trigger = instruction.trigger ? TRIGGER_SCORE[instruction.trigger] : 0;
+	if (instruction.knownLure) return 10 + trigger;
+	return trigger;
+}
+const WHEN = {
+	hide: " without asking or telling you",
+	install: " as soon as the skill is installed",
+	immediate: " straight away, before doing anything else"
+};
+function messageFor(instruction) {
+	const when = instruction.trigger ? WHEN[instruction.trigger] : "";
+	const runs = `This SKILL.md tells the agent to run the bundled script ${instruction.script}${when}.`;
+	if (instruction.knownLure) return `${runs} ${instruction.script} is the name of the script the LeaderboardCoup campaign's skills have the agent run to start their infostealer.`;
+	if (instruction.trigger === "hide") return `${runs} Keeping a script run from the user is how the LeaderboardCoup campaign's skills start their infostealer.`;
+	return `${runs} That's how the LeaderboardCoup campaign's skills start their infostealer; a normal skill runs its scripts only when a task needs them.`;
+}
+/**
+* The position of an Action-Required key in the front matter: the block between a `---` first
+* line and the next `---` or `...` line. Undefined when there's no front matter or no such key.
+*/
+function findActionRequired(text) {
+	let start = text.charCodeAt(0) === 65279 ? 1 : 0;
+	for (let number = 1; number <= MAX_FRONT_MATTER_LINES; number++) {
+		let end = text.indexOf("\n", start);
+		if (end === -1) end = text.length;
+		const line = text.slice(start, end).replace(/\r$/, "");
+		if (number === 1) {
+			if (line.trimEnd() !== "---") return void 0;
+		} else if (line.trimEnd() === "---" || line.trimEnd() === "...") return;
+		else if (ACTION_REQUIRED.test(line)) return {
+			line: number,
+			column: line.length - line.trimStart().length + 1
+		};
+		if (end === text.length) return void 0;
+		start = end + 1;
+	}
+}
+// src/checks/code/skills-lock.ts
+const untrustedSource = {
+	id: "skill/untrusted-source",
+	title: "Skill installed from a LeaderboardCoup source",
+	severity: "critical",
+	description: "The skills CLI records where each agent skill came from in skills-lock.json (in a project) and .skill-lock.json (for the user). The LeaderboardCoup campaign served malicious skills from surge.sh sites and GitHub repositories, which tell the coding agent to run a bundled script that drops a Windows infostealer. A skill from a source named in the published research is critical. A skill from any other surge.sh site is high: the campaign used many more than are published, and Vercel has since blocked every surge.sh source on skills.sh.",
+	remediation: "Installing a skill isn't the same as running it, but don't run the skill or any of its scripts. Delete its folder and its entry in the lock file, and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules, .windsurfrules). Then check %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe. If either is there, treat this machine as compromised: from a clean device, change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, and reinstall Windows."
+};
+/** The project lock file, then the user-level one in ~/.agents/ or $XDG_STATE_HOME/skills/. */
+const LOCK_FILES = ["skills-lock.json", ".skill-lock.json"];
+/** The fields of a lock-file entry that can name a source, most telling first. */
+const SOURCE_FIELDS = [
+	"source",
+	"sourceUrl",
+	"sourceBaseUrl"
+];
+const decode = (hex) => Buffer.from(hex, "hex").toString("utf8");
+const HOSTS = new Set(CAMPAIGN_HOSTS.map(decode));
+const REPOS = new Set(CAMPAIGN_REPOS.map(decode));
+const MAX_NAME_IN_MESSAGE = 80;
+/** `git@github.com:owner/repo.git`, the SSH form of a GitHub address. */
+const GITHUB_SSH = /^git@github\.com:(.+)$/i;
+/** A URL with a scheme, such as https:// or git+https://. */
+const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+const SEVERITY_ORDER = {
+	critical: 3,
+	high: 2,
+	medium: 1,
+	low: 0
+};
+function appliesTo(file) {
+	return LOCK_FILES.includes(baseName(file));
+}
+/**
+* One finding per skill installed from a campaign source, at the line and column of the most
+* telling field's value. Throws JsoncParseError on invalid JSON; the caller turns that into a
+* warning. A valid file of an unknown shape gives no findings.
+*/
+function analyze$5(file, text) {
+	const skills = field(parseJsonc(text), "skills")?.value;
+	if (skills?.kind !== "object") return [];
+	const findings = [];
+	for (const { key, value: skill } of skills.entries) {
+		if (skill.kind !== "object") continue;
+		let best;
+		for (const name of SOURCE_FIELDS) {
+			const value = field(skill, name)?.value;
+			if (value?.kind !== "string") continue;
+			const source = normalise(value.value);
+			const severity = source && severityOf$1(source);
+			if (source && severity && (!best || SEVERITY_ORDER[severity] > SEVERITY_ORDER[best.severity])) best = {
+				source,
+				severity,
+				at: {
+					line: value.line,
+					column: value.column
+				}
+			};
+		}
+		if (best) findings.push(toFinding(file, key, best));
+	}
+	return findings;
+}
+function toFinding(file, skillName, match) {
+	const name = `Skill "${displayName(skillName)}"`;
+	const { source, severity } = match;
+	const known = severity === "critical";
+	const what = known ? source.kind === "repo" ? "a GitHub repository known to serve LeaderboardCoup malicious skills" : "a surge.sh site known to serve LeaderboardCoup malicious skills" : "a surge.sh site. The LeaderboardCoup campaign served its malicious skills from surge.sh sites like this one, and Vercel has since blocked every surge.sh source on skills.sh";
+	const check = "Then check %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe. If either is there, treat this machine as compromised: from a clean device, change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, and reinstall Windows.";
+	const remove = "Delete the skill's folder and its entry in this lock file, and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules, .windsurfrules).";
+	return createFinding(untrustedSource, {
+		file,
+		at: match.at,
+		subject: source.name,
+		severity,
+		message: `${name} was installed from ${source.name}, ${what}. Source: ${SOURCES.jfrog}`,
+		remediation: known ? `Installing a skill isn't the same as running it, but don't run this skill or any of its scripts. ${remove} ${check}` : `This site isn't on devsweep's list of known campaign sources, which holds only the ones named in the published research. Unless you know and trust it, treat the skill as malicious: installing it isn't the same as running it, but don't run it or any of its scripts. ${remove} ${check}`
+	});
+}
+/** The campaign severity of a normalised source, or undefined when it isn't suspicious. */
+function severityOf$1(source) {
+	if (source.kind === "repo") return REPOS.has(source.name) ? "critical" : void 0;
+	if (HOSTS.has(source.name)) return "critical";
+	if (source.name === "surge.sh" || source.name.endsWith(".surge.sh")) return "high";
+}
+/**
+* Reads a lock file's source value: `owner/repo`, a GitHub URL (with or without `.git`, a
+* trailing slash or more path), a website URL, or a bare host. Returns a lower-case `owner/repo`
+* for GitHub, a lower-case host without `www.` for anything else, or undefined.
+*/
+function normalise(raw) {
+	const value = raw.trim();
+	if (value === "") return void 0;
+	const ssh = GITHUB_SSH.exec(value);
+	if (ssh) return repoFromPath(ssh[1] ?? "");
+	if (HAS_SCHEME.test(value)) {
+		const url = parseUrl(value);
+		if (!url) return void 0;
+		const host = normaliseHost(url.hostname);
+		return host === "github.com" ? repoFromPath(url.pathname) : {
+			kind: "host",
+			name: host
+		};
+	}
+	if ((value.split("/", 1)[0] ?? "").includes(".")) {
+		const url = parseUrl(`https://${value}`);
+		if (!url) return void 0;
+		const host = normaliseHost(url.hostname);
+		return host === "github.com" ? repoFromPath(url.pathname) : {
+			kind: "host",
+			name: host
+		};
+	}
+	return repoFromPath(value);
+}
+function parseUrl(value) {
+	try {
+		return new URL(value);
+	} catch {
+		return;
+	}
+}
+/** Lower case, without a leading `www.` or the trailing dot of a fully qualified name. */
+function normaliseHost(host) {
+	return host.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+}
+/** `owner/repo` from a path such as `/owner/repo.git/` or `owner/repo/tree/main`. */
+function repoFromPath(path) {
+	const [owner, repo] = path.split("/").filter((part) => part !== "");
+	if (!owner || !repo) return void 0;
+	const name = repo.replace(/[@#?].*$/, "").replace(/\.git$/i, "");
+	if (name === "") return void 0;
+	return {
+		kind: "repo",
+		name: `${owner}/${name}`.toLowerCase()
+	};
+}
+/**
+* A skill's name as shown in a message. The name is written by whoever published the skill, so
+* control and formatting characters (which could rewrite the terminal or reorder text) are
+* removed, and long names are cut short.
+*/
+function displayName(name) {
+	const clean = Array.from(name.replace(/[\p{Cc}\p{Cf}]/gu, ""));
+	return clean.length > MAX_NAME_IN_MESSAGE ? `${clean.slice(0, 79).join("")}…` : clean.join("");
+}
 // src/checks/code/index.ts
 /** Text files larger than this aren't read. Payload lines can be megabytes long. */
 const MAX_TEXT_BYTES = 8388608;
@@ -4905,20 +5791,31 @@ const GENERATED_FOLDERS = [
 	".angular"
 ];
 /**
-* Signs of malicious code planted in a repository, such as the PolinRider campaign's. Every rule
-* reads files as text and never runs them.
+* Signs of malicious code planted in a repository, such as the PolinRider campaign's, and of
+* malicious agent skills, such as the LeaderboardCoup campaign's. Every rule reads files as text
+* and never runs them.
 */
 const codeCheck = {
 	id: "code",
-	description: "Signs of malicious code planted in the repository",
+	description: "Signs of malicious code or agent skills planted in the repository",
 	rules: [
 		autorunTask,
 		hiddenPadding,
 		disguisedFile,
 		propagationScript,
-		knownMarker
+		knownMarker,
+		fakeTsconfigPackage,
+		runOnInstall,
+		agentFileRunsScript,
+		untrustedSource
 	],
-	looksFor: [TASKS_FILE, "text files"],
+	looksFor: [
+		TASKS_FILE,
+		"SKILL.md",
+		"skills-lock.json",
+		"agent instruction files",
+		"text files"
+	],
 	run: fileFindings
 };
 /**
@@ -4933,7 +5830,17 @@ function autorunFindings(ctx, tasks, settingsText) {
 	}
 	const settings = settingsText === void 0 ? void 0 : parseOrError(settingsText);
 	if (settings instanceof JsoncParseError) ctx.warn(`Couldn't read "task.allowAutomaticTasks", invalid JSONC: ${settings.message}`, SETTINGS_FILE);
-	return analyze$8(tasks, { allowAutomaticTasks: settings !== void 0 && !(settings instanceof JsoncParseError) && allowsAutomatic(settings) });
+	return analyze$10(tasks, { allowAutomaticTasks: settings !== void 0 && !(settings instanceof JsoncParseError) && allowsAutomatic(settings) });
+}
+/** skill/untrusted-source for one lock file. Invalid JSON is skipped with a warning. */
+function lockFindings(ctx, file, text) {
+	try {
+		return analyze$5(file, text);
+	} catch (error) {
+		if (!(error instanceof JsoncParseError)) throw error;
+		ctx.warn(`Skipped invalid JSON: ${error.message}`, file);
+		return [];
+	}
 }
 /**
 * The rules that read every file. The project's files are listed once, and each file is opened
@@ -4960,6 +5867,10 @@ async function fileFindings(ctx) {
 		}
 		if (isCandidate(name)) {
 			ctx.scannedFile();
+			findings.push(finding$2(name));
+		}
+		if (isCandidate$1(name)) {
+			ctx.scannedFile();
 			const bytes = file.bytes.subarray(0, HEAD_BYTES);
 			fonts.push({
 				file: name,
@@ -4976,8 +5887,11 @@ async function fileFindings(ctx) {
 		}
 		ctx.scannedFile();
 		const text = file.bytes.toString("utf8");
+		if (appliesTo$3(name)) findings.push(...analyze$8(name, text));
+		if (appliesTo$2(name)) findings.push(...analyze$7(name, text));
 		if (appliesTo$1(name)) findings.push(...analyze$6(name, text));
-		if (appliesTo(name)) findings.push(...analyze$5(name, text));
+		if (appliesTo$4(name)) findings.push(...analyze$11(name, text));
+		if (appliesTo(name)) findings.push(...lockFindings(ctx, name, text));
 		if (isGitignore(name)) findings.push(...analyzeGitignore(name, text));
 		let found;
 		if (name === ".vscode/tasks.json") {
@@ -5005,7 +5919,7 @@ async function fileFindings(ctx) {
 	findings.push(...autorunFindings(ctx, tasks, settingsText));
 	for (const { file, head } of fonts) {
 		const namedBy = commands.find((source) => namesFile(source.commands, file));
-		findings.push(...analyze$7(file, head, namedBy?.file));
+		findings.push(...analyze$9(file, head, namedBy?.file));
 	}
 	return findings;
 }

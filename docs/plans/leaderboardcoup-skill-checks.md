@@ -34,12 +34,12 @@ Everything joins the existing `code` check, so it shares the check's single file
 
 **Four new rules:**
 
-| Rule id | Severity | `hidesSource` | Subject | Flags |
-| --- | --- | --- | --- | --- |
-| `skill/fake-tsconfig-package` | critical | yes | package name, e.g. `@tsconfig/strictest` | A `.js`, `.mjs` or `.cjs` file anywhere under `node_modules/@tsconfig/<name>/`. The real `@tsconfig/*` packages ship JSON only (piece 1 confirms this) |
-| `skill/run-on-install` | high; critical when the strong signals below are present | yes | script file name, or `Action-Required` | A `SKILL.md` that tells the agent to run a bundled script on install or straight away |
-| `skill/agent-file-runs-script` | medium; critical when the strong signals below are present | yes | script file name | An agent instruction file that tells the agent to run a local script before doing anything else |
-| `skill/untrusted-source` | critical for a known campaign source; high for any other `surge.sh` source | no | the source, normalised: `owner/repo` or a host | A skill in `skills-lock.json` or `.skill-lock.json` installed from a campaign source |
+| Rule id                        | Severity                                                                   | `hidesSource` | Subject                                        | Flags                                                                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------- | ------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `skill/fake-tsconfig-package`  | critical                                                                   | yes           | package name, e.g. `@tsconfig/strictest`       | A `.js`, `.mjs` or `.cjs` file anywhere under `node_modules/@tsconfig/<name>/`. The real `@tsconfig/*` packages ship JSON only (piece 1 confirms this) |
+| `skill/run-on-install`         | high; critical when the strong signals below are present                   | yes           | script file name, or `Action-Required`         | A `SKILL.md` that tells the agent to run a bundled script on install or straight away                                                                  |
+| `skill/agent-file-runs-script` | medium; critical when the strong signals below are present                 | yes           | script file name                               | An agent instruction file that tells the agent to run a local script before doing anything else                                                        |
+| `skill/untrusted-source`       | critical for a known campaign source; high for any other `surge.sh` source | no            | the source, normalised: `owner/repo` or a host | A skill in `skills-lock.json` or `.skill-lock.json` installed from a campaign source                                                                   |
 
 Severity details:
 
@@ -208,7 +208,12 @@ Pieces 2, 3 and 4 run in parallel, each in its own worktree, after piece 1. None
 - **The markers go stale fast.** A new wave dropped `Action-Required` about four hours after JFrog's post. The durable signals are the fake `@tsconfig` package and the run-instruction rules; the markers are a bonus. The README should say so, as it does for PolinRider.
 - **False alarms from the instruction rules.** Real skills and `CLAUDE.md` files do say "run X first". Severity stays medium or high unless there's a strong signal, and piece 4's real-repo pass must come back clean before it counts as done.
 - **The walker change makes every `code/*` rule read skill bundles.** Minified bundled code could set off `code/hidden-padding`, and scans of skill-heavy folders get slower. Shipping `node_modules` in a skill is already a red flag, so a finding there is reasonable, but the real-repo pass should check for noise.
-- **`skills-lock.json` format is unconfirmed.** The research doesn't cover it. If piece 1 finds no stable format, the rule reads every string value under a `source`, `sourceUrl` or `url` key instead of a fixed path.
+- **Lock-file format (confirmed in piece 1, skills CLI 1.12.2, vercel-labs/skills commit 248fea6).**
+  - Both files are `{ "version": n, "skills": { "<name>": entry } }`: the project's `skills-lock.json` is version 2 (version 1 still exists), and the user-level `~/.agents/.skill-lock.json` (or `$XDG_STATE_HOME/skills/.skill-lock.json`) is version 3.
+  - A source can sit in `source` (GitHub `owner/repo`, or a website's bare lower-case host without `www.`), `sourceUrl` (a site URL, a `https://github.com/o/r.git` URL, or a zip/SKILL.md URL) or `sourceBaseUrl` (user-level website skills). `sourceType` is one of `github`, `gitlab`, `git`, `local`, `well-known`, `download`.
+  - The rule reads all three source fields of every entry, in any version, and doesn't depend on `sourceType`.
+- **`@tsconfig/*` packages ship JSON only (confirmed in piece 1).** Every version of `@tsconfig/strictest` (1.0.0 to 2.0.9), `@tsconfig/svelte` and `@tsconfig/node16` holds only LICENSE, README.md, package.json and tsconfig.json, and the build script in tsconfig/bases writes nothing else. Not every one of the ~30 packages was checked version by version, so a future JS file is a small false-alarm risk.
+- **JFrog's CSVs are not bundled (piece 1).** The post and CSVs are "All Rights Reserved", and JFrog's terms allow personal use only. Findings and README link to the post instead.
 - **Only part of JFrog's lists is known.** The research has 7 of 33 surge.sh hosts and 6 of 488 repos. Flagging every `surge.sh` source as high covers the rest of wave 1. Deleted GitHub account names could be registered again by someone innocent, which is a small false-alarm risk.
 - **Self-scan.** New test files must build markers, lure text and fixtures at run time, as the PolinRider tests do. `.md` is skipped by the marker rule, so the plan and research files are safe, but a `CLAUDE.md` added to this repo later would be read by `skill/agent-file-runs-script`.
 - **Wording.** A finding must not say "you are infected". Installing isn't running, and the deciding check (`dxgibudget.exe`) is deferred.

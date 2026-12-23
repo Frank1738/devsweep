@@ -5,13 +5,17 @@ import { limiter } from '../../concurrency.js';
 import { errorMessage } from '../../errors.js';
 import type { Check, Finding, ScanContext } from '../../types.js';
 import { listFiles } from '../../walk.js';
+import * as agentFiles from './agent-files.js';
 import * as autorunTask from './autorun-task.js';
 import { SETTINGS_FILE, TASKS_FILE } from './autorun-task.js';
 import * as disguisedFile from './disguised-file.js';
+import * as fakeTsconfig from './fake-tsconfig.js';
 import * as hiddenPadding from './hidden-padding.js';
 import { allStrings, field, JsoncParseError, type JsonValue, parseJsonc } from './jsonc.js';
 import * as knownMarker from './known-marker.js';
 import * as propagationScript from './propagation-script.js';
+import * as skillInstructions from './skill-instructions.js';
+import * as skillsLock from './skills-lock.js';
 import { baseName } from './text.js';
 
 /** Text files larger than this aren't read. Payload lines can be megabytes long. */
@@ -46,20 +50,25 @@ export const GENERATED_FOLDERS = [
 ];
 
 /**
- * Signs of malicious code planted in a repository, such as the PolinRider campaign's. Every rule
- * reads files as text and never runs them.
+ * Signs of malicious code planted in a repository, such as the PolinRider campaign's, and of
+ * malicious agent skills, such as the LeaderboardCoup campaign's. Every rule reads files as text
+ * and never runs them.
  */
 export const codeCheck: Check = {
   id: 'code',
-  description: 'Signs of malicious code planted in the repository',
+  description: 'Signs of malicious code or agent skills planted in the repository',
   rules: [
     autorunTask.autorunTask,
     hiddenPadding.hiddenPadding,
     disguisedFile.disguisedFile,
     propagationScript.propagationScript,
     knownMarker.knownMarker,
+    fakeTsconfig.fakeTsconfigPackage,
+    skillInstructions.runOnInstall,
+    agentFiles.agentFileRunsScript,
+    skillsLock.untrustedSource,
   ],
-  looksFor: [TASKS_FILE, 'text files'],
+  looksFor: [TASKS_FILE, 'SKILL.md', 'skills-lock.json', 'agent instruction files', 'text files'],
 
   run: fileFindings,
 };
@@ -93,6 +102,17 @@ function autorunFindings(
   return autorunTask.analyze(tasks, { allowAutomaticTasks });
 }
 
+/** skill/untrusted-source for one lock file. Invalid JSON is skipped with a warning. */
+function lockFindings(ctx: ScanContext, file: string, text: string): Finding[] {
+  try {
+    return skillsLock.analyze(file, text);
+  } catch (error) {
+    if (!(error instanceof JsoncParseError)) throw error;
+    ctx.warn(`Skipped invalid JSON: ${error.message}`, file);
+    return [];
+  }
+}
+
 /**
  * The rules that read every file. The project's files are listed once, and each file is opened
  * once, read, and handed to every rule that applies to it.
@@ -122,6 +142,10 @@ async function fileFindings(ctx: ScanContext): Promise<Finding[]> {
       ctx.scannedFile();
       findings.push(propagationScript.scriptFinding(name));
     }
+    if (fakeTsconfig.isCandidate(name)) {
+      ctx.scannedFile();
+      findings.push(fakeTsconfig.finding(name));
+    }
     if (disguisedFile.isCandidate(name)) {
       ctx.scannedFile();
       const bytes = file.bytes.subarray(0, disguisedFile.HEAD_BYTES);
@@ -140,6 +164,11 @@ async function fileFindings(ctx: ScanContext): Promise<Finding[]> {
     const text = file.bytes.toString('utf8');
     if (hiddenPadding.appliesTo(name)) findings.push(...hiddenPadding.analyze(name, text));
     if (knownMarker.appliesTo(name)) findings.push(...knownMarker.analyze(name, text));
+    if (skillInstructions.appliesTo(name)) {
+      findings.push(...skillInstructions.analyze(name, text));
+    }
+    if (agentFiles.appliesTo(name)) findings.push(...agentFiles.analyze(name, text));
+    if (skillsLock.appliesTo(name)) findings.push(...lockFindings(ctx, name, text));
     if (propagationScript.isGitignore(name)) {
       findings.push(...propagationScript.analyzeGitignore(name, text));
     }

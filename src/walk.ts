@@ -13,7 +13,10 @@ import { compareText } from './compare.js';
 /** Lists a folder. Tests pass their own to simulate folders that can't be opened. */
 export type ReadDir = (dir: string) => Promise<Dirent[]>;
 
-/** Never searched, at any depth: installed packages and git's own database. */
+/**
+ * Never searched, at any depth: installed packages and git's own database. The one exception is
+ * in `listFiles`: a `node_modules` beside a SKILL.md, which an agent skill bundled itself.
+ */
 const SKIPPED_ANYWHERE = new Set(['node_modules', '.git', 'appdata']);
 /**
  * Windows system folders, skipped only directly under a drive root such as C:\. Deeper down
@@ -112,6 +115,11 @@ function comparePaths(a: string, b: string): number {
 export function toSlashes(file: string): string {
   return file.replaceAll(path.sep, '/');
 }
+
+/** An agent skill's instructions. The folder holding one is a skill. Compared ignoring case. */
+const SKILL_FILE = 'skill.md';
+
+const NODE_MODULES = 'node_modules';
 
 /** Subfolders to enter: real folders only (not links or junctions), minus the skipped ones. */
 function subfolders(dir: string, entries: readonly Dirent[]): string[] {
@@ -216,6 +224,11 @@ export interface ListedFiles {
  * Lists the files in one project, skipping `node_modules`, the inside of `.git`, links, and the
  * folders in `skipFolders` and `skipNames`. It only reads folders, never files: the caller opens
  * each file once, to read it.
+ *
+ * One kind of `node_modules` is entered: the one beside a SKILL.md. An agent skill that ships its
+ * own packages is unusual, and the LeaderboardCoup campaign hides its loader there, so the rules
+ * read those files too. A `node_modules` inside that one is still skipped. Whether a folder holds
+ * a SKILL.md is seen in the listing already read, so this costs no extra reads.
  */
 export async function listFiles(
   root: string,
@@ -233,14 +246,29 @@ export async function listFiles(
 
   const files: string[] = [];
   const unreadable = await crawl(start, options.readdir ?? defaultReaddir, (dir, entries) => {
+    let isSkill = false;
     for (const entry of entries) {
       if (!entry.isFile()) continue;
+      if (entry.name.toLowerCase() === SKILL_FILE) isSkill = true;
       const file = relative(path.join(dir, entry.name));
       files.push(file);
       options.onFile?.(file);
     }
-    return subfolders(dir, entries).filter(entered);
+    const next = subfolders(dir, entries);
+    if (isSkill && !insideNodeModules(relative(dir))) {
+      for (const entry of entries) {
+        if (entry.isDirectory() && entry.name.toLowerCase() === NODE_MODULES) {
+          next.push(path.join(dir, entry.name));
+        }
+      }
+    }
+    return next.filter(entered);
   });
 
   return { files: files.sort(compareText), unreadable: unreadable.map(relative) };
+}
+
+/** True when a path from the project root has a `node_modules` folder in it, ignoring case. */
+function insideNodeModules(relativeDir: string): boolean {
+  return relativeDir.toLowerCase().split('/').includes(NODE_MODULES);
 }

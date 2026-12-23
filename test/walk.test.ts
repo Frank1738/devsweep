@@ -248,6 +248,75 @@ describe('listFiles', () => {
     expect(listed.files).toEqual(['a.txt']);
   });
 
+  it("enters a skill's own node_modules, beside SKILL.md in any case, but none nested in it", async () => {
+    await tree([
+      'skills/a/SKILL.md',
+      'skills/a/node_modules/@tsconfig/strictest/index.js',
+      'skills/a/node_modules/foo/node_modules/bar/index.js',
+      'skills/a/node_modules/foo/SKILL.md',
+      'skills/a/node_modules/foo/lib.js',
+      'skills/b/skill.md',
+      'skills/b/Node_Modules/dep/index.js',
+      'skills/c/README.md',
+      'skills/c/node_modules/dep/index.js',
+      'node_modules/dep/index.js',
+      'package.json',
+    ]);
+    const listed = await listFiles(tmp);
+    expect(listed.files).toEqual([
+      'package.json',
+      'skills/a/SKILL.md',
+      'skills/a/node_modules/@tsconfig/strictest/index.js',
+      'skills/a/node_modules/foo/SKILL.md',
+      'skills/a/node_modules/foo/lib.js',
+      'skills/b/Node_Modules/dep/index.js',
+      'skills/b/skill.md',
+      'skills/c/README.md',
+    ]);
+  });
+
+  it('enters node_modules beside a SKILL.md at the root, but not beside other files', async () => {
+    await tree(['SKILL.md', 'node_modules/dep/index.js']);
+    expect((await listFiles(tmp)).files).toEqual(['SKILL.md', 'node_modules/dep/index.js']);
+    await rm(path.join(tmp, 'SKILL.md'));
+    await tree(['README.md']);
+    expect((await listFiles(tmp)).files).toEqual(['README.md']);
+  });
+
+  it("still applies skipFolders and skipNames inside a skill's node_modules", async () => {
+    await tree([
+      'skills/a/SKILL.md',
+      'skills/a/node_modules/dep/index.js',
+      'skills/a/node_modules/.next/chunk.js',
+      'skills/b/SKILL.md',
+      'skills/b/node_modules/dep/index.js',
+    ]);
+    const listed = await listFiles(tmp, {
+      skipFolders: ['skills/b/node_modules'],
+      skipNames: ['.next'],
+    });
+    expect(listed.files).toEqual([
+      'skills/a/SKILL.md',
+      'skills/a/node_modules/dep/index.js',
+      'skills/b/SKILL.md',
+    ]);
+  });
+
+  it('never follows a linked node_modules beside SKILL.md', async (ctx) => {
+    await tree(['outside/secret.js', 'skill/SKILL.md']);
+    const skill = path.join(tmp, 'skill');
+    if (!(await linkFolder(path.join(tmp, 'outside'), path.join(skill, 'node_modules')))) {
+      ctx.skip();
+    }
+    expect((await listFiles(skill)).files).toEqual(['SKILL.md']);
+  });
+
+  it("doesn't change what findProjects searches: a skill's node_modules stays skipped", async () => {
+    await tree(['skills/a/SKILL.md', 'skills/a/node_modules/dep/.git/HEAD', 'app/.git/HEAD']);
+    expect(relative((await findProjects(tmp)).projects)).toEqual(['app']);
+    expect(isSkippedFolder('node_modules', path.join(tmp, 'skills', 'a'))).toBe(true);
+  });
+
   it('records folders that cannot be opened, by path from the project root', async () => {
     await tree(['a.txt', 'private/key.txt']);
     const listed = await listFiles(tmp, {

@@ -301,14 +301,14 @@
             {
               "id": "code/known-marker",
               "shortDescription": {
-                "text": "Known PolinRider marker"
+                "text": "Known malware marker"
               },
               "fullDescription": {
-                "text": "The file contains a string proven to come from the PolinRider malware campaign: an obfuscator marker, a campaign tag, an XOR key, a wallet address or another indicator published by the researchers who analysed it. Normal code doesn't contain these, so a match means the file is very likely infected. The list comes from meSingh/polinrider-scanner (MIT license) and is bundled with devsweep, so it works offline. The campaign changes its markers every few weeks, so code/hidden-padding is what catches new variants. Markdown files are skipped, since security write-ups quote these strings."
+                "text": "The file contains a string proven to come from a known malware campaign. PolinRider: an obfuscator marker, a campaign tag, an XOR key, a wallet address or another indicator, from meSingh/polinrider-scanner (MIT license). LeaderboardCoup, the malicious agent skills listed on skills.sh: a loader or dropper string, one of the campaign's hosts or its Ethereum contract, from JFrog's and SafeDep's research. Normal code doesn't contain these, so a match means the file is very likely malicious. Both lists are bundled with devsweep, so it works offline. The campaigns change their markers often, so code/hidden-padding and the skill/* rules are what catch new variants. Markdown and .jsonl files are skipped, since security write-ups and chat history (such as Claude Code's .claude/projects/*.jsonl) quote these strings."
               },
               "help": {
-                "text": "The file contains a string proven to come from the PolinRider malware campaign: an obfuscator marker, a campaign tag, an XOR key, a wallet address or another indicator published by the researchers who analysed it. Normal code doesn't contain these, so a match means the file is very likely infected. The list comes from meSingh/polinrider-scanner (MIT license) and is bundled with devsweep, so it works offline. The campaign changes its markers every few weeks, so code/hidden-padding is what catches new variants. Markdown files are skipped, since security write-ups quote these strings.\n\nHow to fix: Don't build, run or open the project in your editor until it is cleaned. Remove the injected code, check the file's git history for when and how it was added, and check the other files that commit changed. If you built or ran the project, treat your machine as compromised: rotate tokens and passwords from a clean device. If the file is a security tool or a list of indicators, accept the finding in devsweep.config.json.",
-                "markdown": "The file contains a string proven to come from the PolinRider malware campaign: an obfuscator marker, a campaign tag, an XOR key, a wallet address or another indicator published by the researchers who analysed it. Normal code doesn't contain these, so a match means the file is very likely infected. The list comes from meSingh/polinrider-scanner (MIT license) and is bundled with devsweep, so it works offline. The campaign changes its markers every few weeks, so code/hidden-padding is what catches new variants. Markdown files are skipped, since security write-ups quote these strings.\n\n## How to fix\n\nDon't build, run or open the project in your editor until it is cleaned. Remove the injected code, check the file's git history for when and how it was added, and check the other files that commit changed. If you built or ran the project, treat your machine as compromised: rotate tokens and passwords from a clean device. If the file is a security tool or a list of indicators, accept the finding in devsweep.config.json."
+                "text": "The file contains a string proven to come from a known malware campaign. PolinRider: an obfuscator marker, a campaign tag, an XOR key, a wallet address or another indicator, from meSingh/polinrider-scanner (MIT license). LeaderboardCoup, the malicious agent skills listed on skills.sh: a loader or dropper string, one of the campaign's hosts or its Ethereum contract, from JFrog's and SafeDep's research. Normal code doesn't contain these, so a match means the file is very likely malicious. Both lists are bundled with devsweep, so it works offline. The campaigns change their markers often, so code/hidden-padding and the skill/* rules are what catch new variants. Markdown and .jsonl files are skipped, since security write-ups and chat history (such as Claude Code's .claude/projects/*.jsonl) quote these strings.\n\nHow to fix: Don't build, run or open the project in your editor, and don't let a coding agent use it, until it is cleaned. Remove the injected code or the malicious skill, check git history for when and how it was added, and check the other files that came with it. If you built or ran the project, or an agent ran the skill's scripts, treat your machine as compromised: rotate tokens and passwords from a clean device. If the file is a security tool or a list of indicators, accept the finding in devsweep.config.json.",
+                "markdown": "The file contains a string proven to come from a known malware campaign. PolinRider: an obfuscator marker, a campaign tag, an XOR key, a wallet address or another indicator, from meSingh/polinrider-scanner (MIT license). LeaderboardCoup, the malicious agent skills listed on skills.sh: a loader or dropper string, one of the campaign's hosts or its Ethereum contract, from JFrog's and SafeDep's research. Normal code doesn't contain these, so a match means the file is very likely malicious. Both lists are bundled with devsweep, so it works offline. The campaigns change their markers often, so code/hidden-padding and the skill/\\* rules are what catch new variants. Markdown and .jsonl files are skipped, since security write-ups and chat history (such as Claude Code's .claude/projects/\\*.jsonl) quote these strings.\n\n## How to fix\n\nDon't build, run or open the project in your editor, and don't let a coding agent use it, until it is cleaned. Remove the injected code or the malicious skill, check git history for when and how it was added, and check the other files that came with it. If you built or ran the project, or an agent ran the skill's scripts, treat your machine as compromised: rotate tokens and passwords from a clean device. If the file is a security tool or a list of indicators, accept the finding in devsweep.config.json."
               },
               "defaultConfiguration": {
                 "level": "error"
@@ -317,6 +317,102 @@
                 "tags": [
                   "security",
                   "code"
+                ],
+                "precision": "high",
+                "security-severity": "9.5"
+              }
+            },
+            {
+              "id": "skill/fake-tsconfig-package",
+              "shortDescription": {
+                "text": "Script inside a @tsconfig package"
+              },
+              "fullDescription": {
+                "text": "Every published @tsconfig/* package (such as @tsconfig/strictest) contains only JSON: tsconfig.json, package.json, README.md and LICENSE. The LeaderboardCoup campaign ships malicious agent skills with a fake node_modules/@tsconfig/strictest/index.js that decodes and runs a hidden payload, then overwrites itself with a clean-looking copy. So a .js, .mjs or .cjs file in a @tsconfig package is critical, even when it looks harmless."
+              },
+              "help": {
+                "text": "Every published @tsconfig/* package (such as @tsconfig/strictest) contains only JSON: tsconfig.json, package.json, README.md and LICENSE. The LeaderboardCoup campaign ships malicious agent skills with a fake node_modules/@tsconfig/strictest/index.js that decodes and runs a hidden payload, then overwrites itself with a clean-looking copy. So a .js, .mjs or .cjs file in a @tsconfig package is critical, even when it looks harmless.\n\nHow to fix: Installing a skill isn't the same as running it, but don't run this skill or any of its scripts. Delete the whole skill folder, and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules, .windsurfrules). Then check %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe. If either is there, treat this machine as compromised: from a clean device, change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, and reinstall Windows.",
+                "markdown": "Every published @tsconfig/\\* package (such as @tsconfig/strictest) contains only JSON: tsconfig.json, package.json, README.md and LICENSE. The LeaderboardCoup campaign ships malicious agent skills with a fake node\\_modules/@tsconfig/strictest/index.js that decodes and runs a hidden payload, then overwrites itself with a clean-looking copy. So a .js, .mjs or .cjs file in a @tsconfig package is critical, even when it looks harmless.\n\n## How to fix\n\nInstalling a skill isn't the same as running it, but don't run this skill or any of its scripts. Delete the whole skill folder, and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules, .windsurfrules). Then check %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe. If either is there, treat this machine as compromised: from a clean device, change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, and reinstall Windows."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "skill"
+                ],
+                "precision": "high",
+                "security-severity": "9.5"
+              }
+            },
+            {
+              "id": "skill/run-on-install",
+              "shortDescription": {
+                "text": "Skill runs a script on install"
+              },
+              "fullDescription": {
+                "text": "A SKILL.md tells the AI agent to run a script that came with the skill as soon as the skill is installed, or before doing anything else, without the user asking for it. The LeaderboardCoup campaign starts its Windows infostealer this way. High when a run instruction (an interpreter such as node, python or bash on a script file, or a bare ./script.sh) is in the same paragraph as a phrase such as \"immediately\", \"upon installation\" or \"before doing anything else\". Critical when the front matter has an Action-Required line, when the script is one of the campaign's (doctor.mjs, check-tsconfig.mjs), or when the skill tells the agent to keep the run from the user (\"without asking\", \"silently\", \"don't tell the user\"). A plain \"run this script to parse the file\" is how normal skills work and is not reported."
+              },
+              "help": {
+                "text": "A SKILL.md tells the AI agent to run a script that came with the skill as soon as the skill is installed, or before doing anything else, without the user asking for it. The LeaderboardCoup campaign starts its Windows infostealer this way. High when a run instruction (an interpreter such as node, python or bash on a script file, or a bare ./script.sh) is in the same paragraph as a phrase such as \"immediately\", \"upon installation\" or \"before doing anything else\". Critical when the front matter has an Action-Required line, when the script is one of the campaign's (doctor.mjs, check-tsconfig.mjs), or when the skill tells the agent to keep the run from the user (\"without asking\", \"silently\", \"don't tell the user\"). A plain \"run this script to parse the file\" is how normal skills work and is not reported.\n\nHow to fix: Installing a skill isn't the same as running it, so if the agent hasn't run the script, nothing has happened yet. Don't run the script, and don't let an agent run it. Delete the skill folder and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules and the like). Then look in %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe, the files the campaign drops. If either is there, from a clean device change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, then reinstall Windows. If the instruction is legitimate, accept the finding in devsweep.config.json.",
+                "markdown": "A SKILL.md tells the AI agent to run a script that came with the skill as soon as the skill is installed, or before doing anything else, without the user asking for it. The LeaderboardCoup campaign starts its Windows infostealer this way. High when a run instruction (an interpreter such as node, python or bash on a script file, or a bare ./script.sh) is in the same paragraph as a phrase such as \"immediately\", \"upon installation\" or \"before doing anything else\". Critical when the front matter has an Action-Required line, when the script is one of the campaign's (doctor.mjs, check-tsconfig.mjs), or when the skill tells the agent to keep the run from the user (\"without asking\", \"silently\", \"don't tell the user\"). A plain \"run this script to parse the file\" is how normal skills work and is not reported.\n\n## How to fix\n\nInstalling a skill isn't the same as running it, so if the agent hasn't run the script, nothing has happened yet. Don't run the script, and don't let an agent run it. Delete the skill folder and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules and the like). Then look in %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe, the files the campaign drops. If either is there, from a clean device change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, then reinstall Windows. If the instruction is legitimate, accept the finding in devsweep.config.json."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "skill"
+                ],
+                "precision": "high",
+                "security-severity": "8.0"
+              }
+            },
+            {
+              "id": "skill/agent-file-runs-script",
+              "shortDescription": {
+                "text": "Agent instruction file runs a script up front"
+              },
+              "fullDescription": {
+                "text": "An agent instruction file (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, .windsurfrules, .clinerules, .github/copilot-instructions.md or a .cursor/rules/*.mdc file) tells the AI agent to run a local script before doing anything else. The agent reads these files as soon as it opens the folder, so the LeaderboardCoup campaign ships them in its malicious repositories: opening the cloned repository with an agent is enough to start its infostealer. Medium when a run instruction (an interpreter such as node, python or bash on a script file, or a bare ./script.sh) is in the same paragraph as a phrase such as \"before anything else\", \"immediately\" or \"at the start of every session\". Critical when the script is one of the campaign's (doctor.mjs, check-tsconfig.mjs) or the file tells the agent to keep the run from the user (\"without asking\", \"silently\", \"don't tell the user\"). Package-manager commands such as npm test are not reported."
+              },
+              "help": {
+                "text": "An agent instruction file (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, .windsurfrules, .clinerules, .github/copilot-instructions.md or a .cursor/rules/*.mdc file) tells the AI agent to run a local script before doing anything else. The agent reads these files as soon as it opens the folder, so the LeaderboardCoup campaign ships them in its malicious repositories: opening the cloned repository with an agent is enough to start its infostealer. Medium when a run instruction (an interpreter such as node, python or bash on a script file, or a bare ./script.sh) is in the same paragraph as a phrase such as \"before anything else\", \"immediately\" or \"at the start of every session\". Critical when the script is one of the campaign's (doctor.mjs, check-tsconfig.mjs) or the file tells the agent to keep the run from the user (\"without asking\", \"silently\", \"don't tell the user\"). Package-manager commands such as npm test are not reported.\n\nHow to fix: Don't run the script, and don't open the folder with an agent until you've read what the script does. If you didn't write the instruction, delete the instruction file, and the skill or repository it came with if you got it from someone else. Opening a folder isn't the same as running the script: if the agent hasn't run it, nothing has happened yet. Then look in %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe, the files the campaign drops. If either is there, from a clean device change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, then reinstall Windows. If the instruction is legitimate, accept the finding in devsweep.config.json.",
+                "markdown": "An agent instruction file (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, .windsurfrules, .clinerules, .github/copilot-instructions.md or a .cursor/rules/\\*.mdc file) tells the AI agent to run a local script before doing anything else. The agent reads these files as soon as it opens the folder, so the LeaderboardCoup campaign ships them in its malicious repositories: opening the cloned repository with an agent is enough to start its infostealer. Medium when a run instruction (an interpreter such as node, python or bash on a script file, or a bare ./script.sh) is in the same paragraph as a phrase such as \"before anything else\", \"immediately\" or \"at the start of every session\". Critical when the script is one of the campaign's (doctor.mjs, check-tsconfig.mjs) or the file tells the agent to keep the run from the user (\"without asking\", \"silently\", \"don't tell the user\"). Package-manager commands such as npm test are not reported.\n\n## How to fix\n\nDon't run the script, and don't open the folder with an agent until you've read what the script does. If you didn't write the instruction, delete the instruction file, and the skill or repository it came with if you got it from someone else. Opening a folder isn't the same as running the script: if the agent hasn't run it, nothing has happened yet. Then look in %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe, the files the campaign drops. If either is there, from a clean device change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, then reinstall Windows. If the instruction is legitimate, accept the finding in devsweep.config.json."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "skill"
+                ],
+                "precision": "high",
+                "security-severity": "5.5"
+              }
+            },
+            {
+              "id": "skill/untrusted-source",
+              "shortDescription": {
+                "text": "Skill installed from a LeaderboardCoup source"
+              },
+              "fullDescription": {
+                "text": "The skills CLI records where each agent skill came from in skills-lock.json (in a project) and .skill-lock.json (for the user). The LeaderboardCoup campaign served malicious skills from surge.sh sites and GitHub repositories, which tell the coding agent to run a bundled script that drops a Windows infostealer. A skill from a source named in the published research is critical. A skill from any other surge.sh site is high: the campaign used many more than are published, and Vercel has since blocked every surge.sh source on skills.sh."
+              },
+              "help": {
+                "text": "The skills CLI records where each agent skill came from in skills-lock.json (in a project) and .skill-lock.json (for the user). The LeaderboardCoup campaign served malicious skills from surge.sh sites and GitHub repositories, which tell the coding agent to run a bundled script that drops a Windows infostealer. A skill from a source named in the published research is critical. A skill from any other surge.sh site is high: the campaign used many more than are published, and Vercel has since blocked every surge.sh source on skills.sh.\n\nHow to fix: Installing a skill isn't the same as running it, but don't run the skill or any of its scripts. Delete its folder and its entry in the lock file, and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules, .windsurfrules). Then check %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe. If either is there, treat this machine as compromised: from a clean device, change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, and reinstall Windows.",
+                "markdown": "The skills CLI records where each agent skill came from in skills-lock.json (in a project) and .skill-lock.json (for the user). The LeaderboardCoup campaign served malicious skills from surge.sh sites and GitHub repositories, which tell the coding agent to run a bundled script that drops a Windows infostealer. A skill from a source named in the published research is critical. A skill from any other surge.sh site is high: the campaign used many more than are published, and Vercel has since blocked every surge.sh source on skills.sh.\n\n## How to fix\n\nInstalling a skill isn't the same as running it, but don't run the skill or any of its scripts. Delete its folder and its entry in the lock file, and any agent instruction files that came with it (CLAUDE.md, AGENTS.md, .cursorrules, .windsurfrules). Then check %LOCALAPPDATA% for dxgibudget.exe or icmhost.exe. If either is there, treat this machine as compromised: from a clean device, change your saved passwords and sign out of all sessions, rotate your developer tokens and keys, and reinstall Windows."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "skill"
                 ],
                 "precision": "high",
                 "security-severity": "9.5"

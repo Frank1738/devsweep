@@ -48,7 +48,7 @@ describe('formatSarif', () => {
     await expect(sarif).toMatchFileSnapshot('./golden/vulnerable-repo.sarif');
   });
 
-  it('lists every PolinRider rule, even when none of them found anything', () => {
+  it('lists every PolinRider and LeaderboardCoup rule, even when none of them found anything', () => {
     const ids = toSarif(result([]), { version: VERSION }).runs[0].tool.driver.rules.map(
       (rule) => rule.id,
     );
@@ -59,6 +59,10 @@ describe('formatSarif', () => {
         'code/disguised-file',
         'code/propagation-script',
         'code/known-marker',
+        'skill/fake-tsconfig-package',
+        'skill/run-on-install',
+        'skill/agent-file-runs-script',
+        'skill/untrusted-source',
       ]),
     );
   });

@@ -2,16 +2,37 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { analyze, appliesTo } from '../../src/checks/code/known-marker.js';
+import { analyze, appliesTo, knownMarker } from '../../src/checks/code/known-marker.js';
+import {
+  CAMPAIGN_MARKERS,
+  type CampaignMarkerKind,
+  SOURCES,
+} from '../../src/checks/code/leaderboardcoup.js';
 import {
   FIXED_MARKERS,
   PATTERN_MARKERS,
   SOURCE_COMMIT,
   sourceOf,
 } from '../../src/checks/code/markers.js';
+import { applyConfig } from '../../src/config.js';
 import { CANARY, fixedMarkers, joined, markerOfKind, PAYLOAD, pad } from './samples.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+/** The decoded text of every bundled LeaderboardCoup marker, built at run time. */
+const campaignMarkers = () =>
+  CAMPAIGN_MARKERS.map((entry) => ({
+    kind: entry.kind,
+    source: entry.source,
+    text: Buffer.from(entry.hex, 'hex').toString('utf8'),
+  }));
+
+/** The first bundled LeaderboardCoup marker of a kind. */
+function campaignMarkerOfKind(kind: CampaignMarkerKind): string {
+  const found = campaignMarkers().find((m) => m.kind === kind);
+  if (!found) throw new Error(`no LeaderboardCoup marker of kind ${kind}`);
+  return found.text;
+}
 
 describe('analyze', () => {
   it.each(fixedMarkers().map((m) => [m.line, m.kind, m.text] as const))(
@@ -96,15 +117,142 @@ describe('analyze', () => {
     expect(performance.now() - started).toBeLessThan(3000);
   });
 
+  describe('LeaderboardCoup', () => {
+    it.each(campaignMarkers().map((m, i) => [i, m.kind, m.text, m.source] as const))(
+      'finds marker %i (%s) at its line and column, without quoting it',
+      (_i, kind, text, source) => {
+        const code = `const ok = 1;\nconst a = 2; ${text} more();\n`;
+        const [finding, ...rest] = analyze('src/app.js', code);
+        expect(rest).toEqual([]);
+        expect(finding).toMatchObject({
+          ruleId: 'code/known-marker',
+          severity: 'critical',
+          file: 'src/app.js',
+          line: 2,
+          column: 14,
+          subject: `LeaderboardCoup ${kind}`,
+        });
+        expect([SOURCES.jfrog, SOURCES.safedep]).toContain(source);
+        expect(finding?.message).toContain(` Source: ${source}`);
+        expect(finding?.message).not.toContain(text);
+        expect(finding?.remediation).not.toContain(text);
+      },
+    );
+
+    it('says which campaign and kind it found, and tells the user what to check', () => {
+      const host = campaignMarkerOfKind('C2 host');
+      const [finding] = analyze('a.js', `x;${host};${PAYLOAD}`);
+      expect(finding?.message).toBe(
+        "Contains a known LeaderboardCoup C2 host at column 3, a string from the campaign's " +
+          `malware that normal code doesn't contain. Source: ${SOURCES.jfrog}`,
+      );
+      for (const words of [
+        "Installing a skill isn't the same as running it",
+        'Delete the skill folder and any agent instruction files',
+        '%LOCALAPPDATA%',
+        'dxgibudget.exe',
+        'icmhost.exe',
+        'change your saved passwords and sign out of all sessions',
+        'rotate developer tokens and keys',
+        'reinstall Windows',
+      ]) {
+        expect(finding?.remediation).toContain(words);
+      }
+      expect(JSON.stringify(finding)).not.toContain(CANARY);
+    });
+
+    it('keeps the general remediation for PolinRider findings', () => {
+      const [finding] = analyze('a.js', markerOfKind('XOR key'));
+      expect(finding?.remediation).toBe(knownMarker.remediation);
+    });
+
+    it('finds the Ethereum contract in checksummed and lower case', () => {
+      const contracts = campaignMarkers().filter((m) => m.kind === 'Ethereum contract');
+      const lower = contracts.find((m) => m.text === m.text.toLowerCase());
+      const mixed = contracts.find((m) => m.text !== m.text.toLowerCase());
+      if (!lower || !mixed) throw new Error('expected both forms of the contract');
+      expect(lower.text).toBe(mixed.text.toLowerCase());
+      for (const contract of [lower, mixed]) {
+        expect(analyze('a.js', `const to = "${contract.text}";`)).toEqual([
+          expect.objectContaining({ column: 13, subject: 'LeaderboardCoup Ethereum contract' }),
+        ]);
+      }
+    });
+
+    it("ignores the loader's variable name without its assignment", () => {
+      const name = campaignMarkerOfKind('loader marker')
+        .replace(/^const /, '')
+        .replace(/ = '$/, '');
+      expect(name).toMatch(/^[A-Z_]+$/);
+      for (const text of [
+        `export { ${name} };`,
+        `let ${name} = 'x';`,
+        `const ${name}= 'x';`,
+        `const ${name} = "x";`,
+      ]) {
+        expect(analyze('a.js', text), text).toEqual([]);
+      }
+    });
+
+    it('gives one finding per file across both campaigns, at the earliest marker', () => {
+      const polinRider = markerOfKind('C2 host');
+      const leaderboardCoup = campaignMarkerOfKind('C2 host');
+      const [first, ...rest] = analyze('a.js', `a;\n${leaderboardCoup}\n${polinRider}\n`);
+      expect(rest).toEqual([]);
+      expect(first).toMatchObject({ line: 2, column: 1, subject: 'LeaderboardCoup C2 host' });
+      expect(first?.message).toContain('1 other known marker is in this file too.');
+
+      const helper = campaignMarkerOfKind('helper name');
+      const [other] = analyze('a.js', `${polinRider};${leaderboardCoup};${helper}`);
+      expect(other).toMatchObject({ line: 1, column: 1, subject: 'C2 host' });
+      expect(other?.message).toMatch(/^Contains a known PolinRider C2 host at column 1,/);
+      expect(other?.message).toContain('2 other known markers are in this file too.');
+    });
+
+    it("isn't accepted by an acceptance written for a PolinRider marker of the same kind", () => {
+      const [polinRider] = analyze('a.js', markerOfKind('C2 host'));
+      const [leaderboardCoup] = analyze('a.js', campaignMarkerOfKind('C2 host'));
+      if (!polinRider || !leaderboardCoup) throw new Error('expected two findings');
+      expect(polinRider.subject).toBe('C2 host');
+      expect(leaderboardCoup.subject).not.toBe(polinRider.subject);
+
+      const config = {
+        accept: [{ rule: 'code/known-marker', file: 'a.js', subject: 'C2 host', reason: 'test' }],
+        severity: {},
+      };
+      const { findings, accepted } = applyConfig([polinRider, leaderboardCoup], config);
+      expect(accepted.map((f) => f.subject)).toEqual(['C2 host']);
+      expect(findings.map((f) => f.subject)).toEqual(['LeaderboardCoup C2 host']);
+    });
+
+    it('reads an 8 MiB line quickly, even full of near-matches', () => {
+      const size = 8 * 1024 * 1024;
+      const long = `x;${'a'.repeat(size)}${campaignMarkerOfKind('payload blob')}`;
+      const decoys = campaignMarkers()
+        .map((m) => m.text.slice(0, -1))
+        .join(' ')
+        .repeat(20_000);
+      const started = performance.now();
+      expect(analyze('a.js', long)[0]?.column).toBe(size + 3);
+      expect(analyze('a.js', decoys)).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(3000);
+    });
+  });
+
   it('reports nothing for a clean file', () => {
     expect(analyze('a.js', 'export const config = { global: true };\n')).toEqual([]);
   });
 });
 
 describe('appliesTo', () => {
-  it('skips only Markdown files', () => {
+  it('skips only Markdown and .jsonl files, for both campaigns', () => {
     expect(appliesTo('docs/research.md')).toBe(false);
     expect(appliesTo('README.MD')).toBe(false);
+    expect(appliesTo('skills/x/SKILL.md')).toBe(false);
+    expect(appliesTo('.claude/projects/c--repo/0a1b2c.jsonl')).toBe(false);
+    expect(appliesTo('logs/chat.JSONL')).toBe(false);
+    expect(appliesTo('data.json')).toBe(true);
+    expect(appliesTo('skills/x/node_modules/@tsconfig/strictest/index.js')).toBe(true);
     expect(appliesTo('notes.txt')).toBe(true);
     expect(appliesTo('public/fonts/a.woff2')).toBe(true);
   });
@@ -144,6 +292,8 @@ describe('the bundled marker list', () => {
       'src/checks/code/known-marker.ts',
       'test/code/known-marker.test.ts',
       'test/code/samples.ts',
+      'src/checks/code/leaderboardcoup.ts',
+      'test/code/leaderboardcoup.test.ts',
     ]) {
       const source = await readFile(path.join(REPO, file), 'utf8');
       expect(analyze(file, source), file).toEqual([]);

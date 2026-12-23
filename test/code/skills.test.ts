@@ -10,7 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { codeCheck } from '../../src/checks/code/index.js';
-import { CAMPAIGN_MARKERS, CAMPAIGN_REPOS } from '../../src/checks/code/leaderboardcoup.js';
+import {
+  CAMPAIGN_HOSTS,
+  CAMPAIGN_MARKERS,
+  CAMPAIGN_REPOS,
+} from '../../src/checks/code/leaderboardcoup.js';
 import { main } from '../../src/cli.js';
 import { CONFIG_FILE } from '../../src/config.js';
 import { SOURCE_HIDDEN_NOTE } from '../../src/reporters/pretty.js';
@@ -27,6 +31,8 @@ const LOADER = decode(
 );
 /** A repository that served campaign skills, decoded from the bundled list. */
 const CAMPAIGN_REPO = decode(CAMPAIGN_REPOS[0] as string);
+/** A surge.sh site that served campaign skills, decoded from the bundled list. */
+const CAMPAIGN_HOST = decode(CAMPAIGN_HOSTS[0] as string);
 
 const SKILL = 'skills/react-kit';
 const FAKE_PACKAGE = `${SKILL}/node_modules/@tsconfig/strictest/index.js`;
@@ -52,8 +58,10 @@ async function kitRepo(): Promise<void> {
     [`${SKILL}/SKILL.md`]: wave2Skill(),
     [`${SKILL}/scripts/${CHECK_TSCONFIG}`]: `${PAYLOAD}\n`,
     [FAKE_PACKAGE]: loader(),
-    // Not read: a node_modules nested inside the skill's own.
-    [`${SKILL}/node_modules/foo/node_modules/bar/index.js`]: loader(),
+    // Not read: a node_modules nested inside the fake package, and other installed packages.
+    [`${SKILL}/node_modules/@tsconfig/strictest/node_modules/bar/index.js`]: loader(),
+    [`${SKILL}/node_modules/foo/index.js`]: loader(),
+    [`${SKILL}/node_modules/foo/AGENTS.md`]: kitInstructions(),
     'CLAUDE.md': kitInstructions(),
     'skills-lock.json': `${JSON.stringify(
       {
@@ -65,6 +73,8 @@ async function kitRepo(): Promise<void> {
             sourceType: 'github',
             computedHash: 'def',
           },
+          // Reported once, by skill/untrusted-source, not also by code/known-marker.
+          'ui-kit': { source: `https://${CAMPAIGN_HOST}/ui-kit`, sourceType: 'well-known' },
         },
       },
       null,
@@ -79,7 +89,9 @@ async function kitRepo(): Promise<void> {
 const EXPECTED = [
   ['skill/agent-file-runs-script', 'CLAUDE.md', 3, 'critical', CHECK_TSCONFIG],
   ['skill/untrusted-source', 'skills-lock.json', 5, 'critical', CAMPAIGN_REPO],
-  ['skill/run-on-install', `${SKILL}/SKILL.md`, 11, 'critical', CHECK_TSCONFIG],
+  ['skill/untrusted-source', 'skills-lock.json', 15, 'critical', CAMPAIGN_HOST],
+  // High, not critical: wave 2's SKILL.md has no trigger phrase. The fake package is critical.
+  ['skill/run-on-install', `${SKILL}/SKILL.md`, 11, 'high', CHECK_TSCONFIG],
   ['code/known-marker', FAKE_PACKAGE, 2, 'critical', 'LeaderboardCoup loader marker'],
   ['skill/fake-tsconfig-package', FAKE_PACKAGE, 1, 'critical', '@tsconfig/strictest'],
 ];
@@ -123,7 +135,7 @@ async function cli(...argv: string[]) {
 }
 
 describe('a LeaderboardCoup "-kit" repository', () => {
-  it("gives exactly the expected findings, and reads no node_modules but the skill's own", async () => {
+  it("gives exactly the expected findings, and reads no node_modules but the skill's @tsconfig", async () => {
     await kitRepo();
     const { findings, warnings } = await runCodeCheck();
     expect(warnings).toEqual([]);
@@ -131,7 +143,7 @@ describe('a LeaderboardCoup "-kit" repository', () => {
       [...EXPECTED].sort((a, b) => `${a[1]} ${a[0]}`.localeCompare(`${b[1]} ${b[0]}`)),
     );
     for (const finding of findings) {
-      expect(finding.file).not.toMatch(/^node_modules\/|\/node_modules\/foo\//);
+      expect(finding.file).not.toMatch(/^node_modules\/|\/node_modules\/foo\/|\/bar\//);
     }
   });
 
@@ -179,6 +191,7 @@ describe('a LeaderboardCoup "-kit" repository', () => {
       'skill/agent-file-runs-script',
       'skill/fake-tsconfig-package',
       'skill/run-on-install',
+      'skill/untrusted-source',
       'skill/untrusted-source',
     ]);
   });

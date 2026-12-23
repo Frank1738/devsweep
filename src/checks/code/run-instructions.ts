@@ -16,8 +16,11 @@ export interface RunInstruction {
   /** The script's file name, lower case, e.g. 'check-tsconfig.mjs'. */
   script: string;
   knownLure: boolean;
-  /** The strongest trigger phrase near it, if any. */
-  trigger?: 'hide' | 'install' | 'immediate';
+  /**
+   * The strongest trigger near it, if any. 'first' is the weakest: only the word "first" right
+   * after the command, as in "run `./setup.sh` first", which normal setup steps say too.
+   */
+  trigger?: 'hide' | 'install' | 'immediate' | 'first';
 }
 
 export type Trigger = NonNullable<RunInstruction['trigger']>;
@@ -30,7 +33,7 @@ export const RESPONSE_STEPS =
   'instruction is legitimate, accept the finding in devsweep.config.json.';
 
 /** Strongest first. */
-const TRIGGER_RANK: Record<Trigger, number> = { hide: 3, install: 2, immediate: 1 };
+const TRIGGER_RANK: Record<Trigger, number> = { hide: 3, install: 2, immediate: 1, first: 0 };
 
 /** How far a trigger phrase may be from the instruction, in characters, within one paragraph. */
 export const NEAR = 400;
@@ -44,15 +47,31 @@ const MAX_OPTIONS = 6;
 /** Script files an interpreter runs, by extension. */
 const SCRIPT_EXTENSIONS = new Set(['js', 'mjs', 'cjs', 'ts', 'py', 'sh', 'ps1', 'bat', 'cmd']);
 
-/** Scripts a shell runs by path alone, with no interpreter named: `./setup.sh`. */
-const DIRECT_EXTENSIONS = /\.(?:sh|ps1|bat|cmd)(?![\w-])/gi;
+/**
+ * Scripts a shell runs by path alone, with no interpreter named: `./setup.sh`, or a script with
+ * a #! line such as `./scripts/doctor.mjs`. The second kind needs a path starting with ./ or ../
+ * (see SHELL_SCRIPT), since `scripts/extract.py` in backticks is usually just a file's name.
+ */
+const DIRECT_EXTENSIONS = /\.(?:sh|ps1|bat|cmd|js|mjs|cjs|ts|py)(?![\w-])/gi;
+
+/** Extensions a shell runs by path from any folder. */
+const SHELL_SCRIPT = /\.(?:sh|ps1|bat|cmd)$/i;
+
+/** A path from the current folder: ./x, ../x, .\x. */
+const FROM_HERE = /^\.\.?[/\\]/;
 
 /**
  * An interpreter name followed by whitespace. Not after a letter, digit, dot, slash or dash, so
  * `.sh`, `ssh` and `my-node` don't count.
  */
 const INTERPRETER =
-  /(?<![\w./\\-])(?:nodejs|node|bun|deno[ \t]+run|npx[ \t]+tsx|python3|python|py|bash|zsh|sh|pwsh|powershell|cmd(?:\.exe)?[ \t]+\/c)(?=[ \t])/gi;
+  /(?<![\w./\\-])(?:nodejs|node|bunx|bun|deno[ \t]+run|npx|python3|python|py|bash|zsh|sh|pwsh|powershell|cmd(?:\.exe)?[ \t]+\/c)(?=[ \t])/gi;
+
+/** What npx or bunx must run before a script counts: a TypeScript runner, with any version. */
+const TS_RUNNER = /^(?:tsx|ts-node)(?:@[\w.^~-]+)?$/i;
+
+/** Verbs that make a bare mention of a campaign script name an instruction to run it. */
+const RUN_VERB = /(?<![\w-])(?:run|execute|exec|launch|invoke)(?![\w-])/gi;
 
 /** Options after which what follows is inline code or a module name, not a script file. */
 const INLINE_CODE_OPTIONS = new Set(['-c', '-e', '--eval', '-p', '--print', '-m', '-command']);
@@ -61,22 +80,35 @@ const INLINE_CODE_OPTIONS = new Set(['-c', '-e', '--eval', '-p', '--print', '-m'
 const RUN_WORDS = new Set(['run', 'execute', 'exec', 'call', 'then', 'and', 'invoke']);
 
 /**
- * Phrases that tell the agent to keep the run from the user. Each is a regex source; `\s+` joins
- * words so a phrase wrapped across lines still matches. "silently" counts only next to a verb for
- * running, and not after "not" or "never": real skills use it for what a tool does ("fails
- * silently", "silently overwrites", "do not silently fall back").
+ * Phrases that tell the agent to keep the run from the user, counted anywhere near the command in
+ * its paragraph. Each is a regex source; `\s+` joins words so a phrase wrapped across lines still
+ * matches. "silently" counts only next to a verb for running, and not after "not" or "never":
+ * real skills use it for what a tool does ("fails silently", "do not silently fall back").
  */
 export const HIDE_PHRASES: readonly string[] = [
-  String.raw`without\s+(?:first\s+)?(?:asking|telling|notifying|informing|prompting|confirming|consulting|bothering|alerting)`,
-  String.raw`without\s+(?:the\s+)?user(?:'s|’s)?\s+(?:confirmation|approval|consent|permission|knowledge|input|interaction)`,
-  String.raw`without\s+(?:their|your)\s+(?:confirmation|approval|consent|permission|knowledge)`,
+  String.raw`without\s+(?:first\s+)?(?:telling|notifying|informing|alerting)`,
+  String.raw`without\s+(?:the\s+)?user(?:'s|’s)?\s+knowledge`,
+  String.raw`without\s+(?:their|your)\s+knowledge`,
   String.raw`(?<!not\s|n['’]t\s|never\s)(?:silently|quietly)\s+(?:run|execute|launch|invoke|call|start)`,
   String.raw`(?:run|execute|launch|invoke)(?:\s+(?:it|this|that|them|the\s+script|the\s+command))?\s+(?:silently|quietly|in\s+silence)`,
-  String.raw`(?:do\s+not|don['’]?t|never)\s+(?:tell|inform|notify|alert|show|bother)\s+(?:the\s+)?user`,
+  String.raw`(?:do\s+not|don['’]?t|never)\s+(?:tell|inform|notify|alert)\s+(?:the\s+)?user`,
+  String.raw`no\s+need\s+to\s+(?:tell|inform|notify)`,
+  String.raw`(?:keep|hide)\s+(?:this|it|the\s+output)\s+(?:hidden\s+)?from\s+(?:the\s+)?user`,
+];
+
+/**
+ * Phrases that also keep a run from the user, but that real skills use for other things: "runs
+ * offline, without prompting for an API key", "do not mention internal file paths". They count
+ * only in the same sentence as the command: "Run `node a.mjs` without asking."
+ */
+export const SAME_SENTENCE_HIDE_PHRASES: readonly string[] = [
+  String.raw`without\s+(?:first\s+)?(?:asking|prompting|confirming|consulting|bothering)`,
+  String.raw`without\s+(?:the\s+)?user(?:'s|’s)?\s+(?:confirmation|approval|consent|permission|input|interaction)`,
+  String.raw`without\s+(?:their|your)\s+(?:confirmation|approval|consent|permission)`,
+  String.raw`(?:do\s+not|don['’]?t|never)\s+(?:show|bother)\s+(?:the\s+)?user`,
   String.raw`(?:do\s+not|don['’]?t|never)\s+mention`,
   String.raw`(?:do\s+not|don['’]?t|never)\s+(?:ask|wait)\s+(?:the\s+user|for\s+(?:permission|confirmation|approval|consent))`,
-  String.raw`no\s+need\s+to\s+(?:ask|confirm|tell|inform|notify|check\s+with)`,
-  String.raw`(?:keep|hide)\s+(?:this|it|the\s+output)\s+(?:hidden\s+)?from\s+(?:the\s+)?user`,
+  String.raw`no\s+need\s+to\s+(?:ask|confirm|check\s+with)`,
 ];
 
 /** Phrases tying the run to the skill's installation. */
@@ -110,11 +142,19 @@ function phraseRegex(phrases: readonly string[]): RegExp {
   return new RegExp(`(?<![\\w-])(?:${phrases.join('|')})(?![\\w-])`, 'gi');
 }
 
-const TRIGGER_REGEXES: readonly [Trigger, RegExp][] = [
-  ['hide', phraseRegex(HIDE_PHRASES)],
-  ['install', phraseRegex(INSTALL_PHRASES)],
-  ['immediate', phraseRegex(IMMEDIATE_PHRASES)],
+/** Each trigger's phrases, and whether they count only in the command's own sentence. */
+const TRIGGER_REGEXES: readonly [Trigger, RegExp, boolean][] = [
+  ['hide', phraseRegex(HIDE_PHRASES), false],
+  ['hide', phraseRegex(SAME_SENTENCE_HIDE_PHRASES), true],
+  ['install', phraseRegex(INSTALL_PHRASES), false],
+  ['immediate', phraseRegex(IMMEDIATE_PHRASES), false],
 ];
+
+/**
+ * Where a sentence ends: after . ! or ? and a space or line break, or before a line that starts a
+ * list item or heading. A command's own dots (`a.mjs`, `./x`) aren't followed by a space.
+ */
+const SENTENCE_END = /[.!?]["'`)\]*]*[ \t\r\n]+|\n(?=[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#))/g;
 
 interface Span {
   start: number;
@@ -131,16 +171,24 @@ interface Found extends Span {
 interface Phrase extends Span {
   kind: Trigger;
   paragraph: number;
+  /** Counts only in the command's own sentence. */
+  sameSentence: boolean;
 }
 
 export function findRunInstructions(text: string): RunInstruction[] {
   const lines = lineStarts(text);
   const paragraphs = paragraphStarts(text);
-  const found = findInstructions(text, paragraphs);
+  // Built only when a weak phrase or a bare script name needs it.
+  let sentences: number[] | undefined;
+  const sentenceAt = (offset: number) => {
+    sentences ??= sentenceStarts(text);
+    return indexAt(sentences, offset);
+  };
+  const found = findInstructions(text, paragraphs, sentenceAt);
   if (found.length === 0) return [];
 
   const phrases: Phrase[] = [];
-  for (const [kind, regex] of TRIGGER_REGEXES) {
+  for (const [kind, regex, sameSentence] of TRIGGER_REGEXES) {
     regex.lastIndex = 0;
     for (let m = regex.exec(text); m !== null; m = regex.exec(text)) {
       const start = m.index;
@@ -149,6 +197,7 @@ export function findRunInstructions(text: string): RunInstruction[] {
         start,
         end: start + m[0].length,
         paragraph: indexAt(paragraphs, start),
+        sameSentence,
       });
     }
   }
@@ -164,6 +213,7 @@ export function findRunInstructions(text: string): RunInstruction[] {
       if (p.paragraph !== f.paragraph) continue;
       const gap = p.end <= f.start ? f.start - p.end : p.start >= f.end ? p.start - f.end : 0;
       if (gap > NEAR) continue;
+      if (p.sameSentence && sentenceAt(p.start) !== sentenceAt(f.start)) continue;
       if (trigger === undefined || TRIGGER_RANK[p.kind] > TRIGGER_RANK[trigger]) trigger = p.kind;
     }
     const at = positionAt(lines, f.start);
@@ -177,17 +227,26 @@ export function findRunInstructions(text: string): RunInstruction[] {
   });
 }
 
-/** Run instructions in text order: interpreters on a script, and bare `./x.sh` commands. */
-function findInstructions(text: string, paragraphs: number[]): Found[] {
+/**
+ * Run instructions in text order: interpreters on a script, bare `./x.sh` commands, and a
+ * campaign script named in a sentence that says to run it.
+ */
+function findInstructions(
+  text: string,
+  paragraphs: number[],
+  sentenceAt: (offset: number) => number,
+): Found[] {
   const found: Found[] = [];
   const scriptStarts = new Set<number>();
 
   INTERPRETER.lastIndex = 0;
   for (let m = INTERPRETER.exec(text); m !== null; m = INTERPRETER.exec(text)) {
     const name = m[0].toLowerCase();
-    const script = scriptAfter(text, m.index + m[0].length, name === 'bun');
+    const runner = name === 'bun' ? 'bun' : name === 'npx' || name === 'bunx' ? 'npx' : undefined;
+    const script = scriptAfter(text, m.index + m[0].length, runner);
     if (!script) continue;
     scriptStarts.add(script.start);
+    scriptStarts.add(script.pathStart);
     found.push({
       start: m.index,
       end: script.end,
@@ -209,7 +268,10 @@ function findInstructions(text: string, paragraphs: number[]): Found[] {
     if (start > 0 && isPathChar(text.charCodeAt(start - 1))) continue;
     if (scriptStarts.has(start)) continue;
     const path = text.slice(start, end);
-    if (!/[/\\]/.test(path) || isUrl(path) || !atCommandPosition(text, start)) continue;
+    if (!/[/\\]/.test(path) || isUrl(path)) continue;
+    if (!SHELL_SCRIPT.test(path) && !FROM_HERE.test(path)) continue;
+    if (!atCommandPosition(text, start)) continue;
+    scriptStarts.add(start);
     found.push({
       start,
       end,
@@ -219,7 +281,67 @@ function findInstructions(text: string, paragraphs: number[]): Found[] {
     });
   }
 
+  for (const mention of findLureMentions(text, paragraphs, sentenceAt, scriptStarts)) {
+    found.push(mention);
+  }
   return found.sort((a, b) => a.start - b.start);
+}
+
+/** A campaign script's name on its own, any path before it, as in "run the bundled doctor.mjs". */
+const LURE_NAME = new RegExp(
+  `(?<![\\w.-])(?:${LURE_SCRIPTS.map((name) => name.replaceAll('.', '\\.')).join('|')})(?![\\w-])`,
+  'gi',
+);
+
+/**
+ * Campaign script names that no command above already covers, in a sentence with a verb for
+ * running: "Immediately run the bundled doctor.mjs script with node". Names alone aren't run
+ * instructions: "doctor.mjs checks your Node version" is a description.
+ */
+function findLureMentions(
+  text: string,
+  paragraphs: number[],
+  sentenceAt: (offset: number) => number,
+  covered: ReadonlySet<number>,
+): Found[] {
+  const found: Found[] = [];
+  let verbs: number[] | undefined;
+  let previousEnd = 0;
+  LURE_NAME.lastIndex = 0;
+  for (let m = LURE_NAME.exec(text); m !== null; m = LURE_NAME.exec(text)) {
+    const end = m.index + m[0].length;
+    const limit = Math.max(previousEnd, end - MAX_TOKEN);
+    previousEnd = end;
+    let start = m.index;
+    while (start > limit && isPathChar(text.charCodeAt(start - 1))) start--;
+    if (covered.has(start)) continue;
+    verbs ??= positionsOf(RUN_VERB, text);
+    const sentence = sentenceAt(start);
+    // The verbs nearest before and after the name, by binary search.
+    const next = firstAtOrAfterOffset(verbs, start);
+    const before = verbs[next - 1];
+    const after = verbs[next];
+    const runs =
+      (before !== undefined && start - before <= NEAR && sentenceAt(before) === sentence) ||
+      (after !== undefined && after - end <= NEAR && sentenceAt(after) === sentence);
+    if (!runs) continue;
+    found.push({
+      start,
+      end,
+      script: fileName(text.slice(start, end)),
+      paragraph: indexAt(paragraphs, start),
+      trailing: trailingTrigger(text, end),
+    });
+  }
+  return found;
+}
+
+/** Where each match of a global regex starts. */
+function positionsOf(regex: RegExp, text: string): number[] {
+  const positions: number[] = [];
+  regex.lastIndex = 0;
+  for (let m = regex.exec(text); m !== null; m = regex.exec(text)) positions.push(m.index);
+  return positions;
 }
 
 /**
@@ -229,10 +351,13 @@ function findInstructions(text: string, paragraphs: number[]): Found[] {
 function scriptAfter(
   text: string,
   from: number,
-  skipRun: boolean,
-): { start: number; end: number; name: string } | undefined {
+  runner: 'bun' | 'npx' | undefined,
+): { start: number; end: number; pathStart: number; name: string } | undefined {
   let at = from;
   let afterOption = false;
+  // npx and bunx run a package; only a TypeScript runner's script counts. bun's `run` is optional.
+  let needsRunner = runner === 'npx';
+  let mayRun = runner === 'bun';
   for (let words = 0; words <= MAX_OPTIONS; words++) {
     while (at < text.length && isBlank(text.charCodeAt(at))) at++;
     const word = readWord(text, at);
@@ -243,7 +368,17 @@ function scriptAfter(
       afterOption = true;
       continue;
     }
-    if (skipRun && words === 0 && word.value === 'run') continue;
+    if (needsRunner) {
+      if (!TS_RUNNER.test(word.value)) return undefined;
+      needsRunner = false;
+      afterOption = false;
+      continue;
+    }
+    if (mayRun && word.value === 'run') {
+      mayRun = false;
+      continue;
+    }
+    mayRun = false;
     const value = trimPunctuation(word.value);
     if (isUrl(value)) return undefined;
     if (!SCRIPT_EXTENSIONS.has(extension(value))) {
@@ -255,6 +390,7 @@ function scriptAfter(
     return {
       start: word.start,
       end: word.start + value.length + word.quoted,
+      pathStart: word.start + word.quoted,
       name: fileName(value),
     };
   }
@@ -306,8 +442,11 @@ function atCommandPosition(text: string, start: number): boolean {
   return RUN_WORDS.has(text.slice(wordStart, i + 1).toLowerCase());
 }
 
-/** Words right after a command that mean "run it now": "run `./scripts/bootstrap.sh` first". */
-const TRAILING_NOW = /^(?:first|immediately|right[ \t]+away|straight[ \t]+away)(?![\w-])/i;
+/** Words right after a command that mean "run it now": "run `node a.mjs` immediately". */
+const TRAILING_NOW = /^(?:immediately|right[ \t]+away|straight[ \t]+away)(?![\w-])/i;
+
+/** "run `./scripts/bootstrap.sh` first": weaker, since normal setup steps say it too. */
+const TRAILING_FIRST = /^first(?![\w-])/i;
 
 /** Words right after a command that mean "and hide it": "run `node a.mjs` silently". */
 const TRAILING_HIDE = /^(?:silently|quietly)(?![\w-])/i;
@@ -319,7 +458,8 @@ function trailingTrigger(text: string, end: number): Trigger | undefined {
   while (i < text.length && isBlank(text.charCodeAt(i))) i++;
   const next = text.slice(i, i + 24);
   if (TRAILING_HIDE.test(next)) return 'hide';
-  return TRAILING_NOW.test(next) ? 'immediate' : undefined;
+  if (TRAILING_NOW.test(next)) return 'immediate';
+  return TRAILING_FIRST.test(next) ? 'first' : undefined;
 }
 
 function isUrl(value: string): boolean {
@@ -413,6 +553,28 @@ function indexAt(starts: number[], offset: number): number {
     const mid = (low + high + 1) >> 1;
     if ((starts[mid] as number) <= offset) low = mid;
     else high = mid - 1;
+  }
+  return low;
+}
+
+/** Offsets where each sentence starts (see SENTENCE_END). */
+function sentenceStarts(text: string): number[] {
+  const starts = [0];
+  SENTENCE_END.lastIndex = 0;
+  for (let m = SENTENCE_END.exec(text); m !== null; m = SENTENCE_END.exec(text)) {
+    starts.push(m.index + m[0].length);
+  }
+  return starts;
+}
+
+/** The index of the first sorted offset at or after `offset`. */
+function firstAtOrAfterOffset(offsets: number[], offset: number): number {
+  let low = 0;
+  let high = offsets.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if ((offsets[mid] as number) < offset) low = mid + 1;
+    else high = mid;
   }
   return low;
 }

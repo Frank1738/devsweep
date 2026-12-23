@@ -1,12 +1,13 @@
 // The shared folder walker. It finds projects for `--all`, and lists the files inside one
 // project for the rules that read every file.
 //
-// It never follows symbolic links or Windows junctions: a link can point at a parent folder and
+// It never follows links to folders or Windows junctions: a link can point at a parent folder and
 // loop forever, and "C:\Documents and Settings" is a junction to C:\Users, so following links
-// would also search the same folders twice.
+// would also search the same folders twice. `listFiles` can follow a link to a file, when the
+// caller asks for its name and it points inside the project.
 
 import type { Dirent } from 'node:fs';
-import { readdir as fsReaddir } from 'node:fs/promises';
+import { readdir as fsReaddir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { compareText } from './compare.js';
 
@@ -15,7 +16,7 @@ export type ReadDir = (dir: string) => Promise<Dirent[]>;
 
 /**
  * Never searched, at any depth: installed packages and git's own database. The one exception is
- * in `listFiles`: a `node_modules` beside a SKILL.md, which an agent skill bundled itself.
+ * in `listFiles`: the `@tsconfig` packages in a `node_modules` beside a SKILL.md.
  */
 const SKIPPED_ANYWHERE = new Set(['node_modules', '.git', 'appdata']);
 /**
@@ -121,6 +122,12 @@ const SKILL_FILE = 'skill.md';
 
 const NODE_MODULES = 'node_modules';
 
+/**
+ * The one scope entered in a skill's `node_modules`. Its real packages hold only JSON, and the
+ * LeaderboardCoup campaign hides its loader in a fake one.
+ */
+const TSCONFIG_SCOPE = '@tsconfig';
+
 /** Subfolders to enter: real folders only (not links or junctions), minus the skipped ones. */
 function subfolders(dir: string, entries: readonly Dirent[]): string[] {
   return entries
@@ -210,6 +217,12 @@ export interface ListFilesOptions {
   skipNames?: readonly string[] | undefined;
   /** Called with each file as soon as it is found, so reading can start before listing ends. */
   onFile?: ((file: string) => void) | undefined;
+  /**
+   * Links to files are listed when this returns true for the link's path from the project root
+   * and the link points to a file inside the project. Agents follow a SKILL.md or CLAUDE.md that
+   * is a link, so the rules for them must read it too. Other links are skipped.
+   */
+  followFileLinks?: ((file: string) => boolean) | undefined;
   readdir?: ReadDir | undefined;
 }
 
@@ -221,14 +234,14 @@ export interface ListedFiles {
 }
 
 /**
- * Lists the files in one project, skipping `node_modules`, the inside of `.git`, links, and the
- * folders in `skipFolders` and `skipNames`. It only reads folders, never files: the caller opens
- * each file once, to read it.
+ * Lists the files in one project, skipping `node_modules`, the inside of `.git`, links (except
+ * those `followFileLinks` asks for), and the folders in `skipFolders` and `skipNames`. It only
+ * reads folders, never files: the caller opens each file once, to read it.
  *
- * One kind of `node_modules` is entered: the one beside a SKILL.md. An agent skill that ships its
- * own packages is unusual, and the LeaderboardCoup campaign hides its loader there, so the rules
- * read those files too. A `node_modules` inside that one is still skipped. Whether a folder holds
- * a SKILL.md is seen in the listing already read, so this costs no extra reads.
+ * In a `node_modules` beside a SKILL.md, the `@tsconfig` folder is entered: the LeaderboardCoup
+ * campaign hides its loader in a fake `@tsconfig` package there. Nothing else in that
+ * `node_modules` is listed, since a skill's installed packages are ordinary code, and a
+ * `node_modules` inside `@tsconfig` is still skipped.
  */
 export async function listFiles(
   root: string,
@@ -245,12 +258,26 @@ export async function listFiles(
     (skipFolders.size === 0 || !skipFolders.has(relative(sub)));
 
   const files: string[] = [];
+  const links: string[] = [];
+  const skillModules = new Set<string>();
   const unreadable = await crawl(start, options.readdir ?? defaultReaddir, (dir, entries) => {
+    // A skill's node_modules: only its @tsconfig folder.
+    if (skillModules.has(dir)) {
+      return entries
+        .filter((entry) => entry.isDirectory() && entry.name.toLowerCase() === TSCONFIG_SCOPE)
+        .map((entry) => path.join(dir, entry.name))
+        .filter(entered);
+    }
     let isSkill = false;
     for (const entry of entries) {
-      if (!entry.isFile()) continue;
+      const isLink = entry.isSymbolicLink();
+      if (!entry.isFile() && !isLink) continue;
       if (entry.name.toLowerCase() === SKILL_FILE) isSkill = true;
       const file = relative(path.join(dir, entry.name));
+      if (isLink) {
+        if (options.followFileLinks?.(file)) links.push(file);
+        continue;
+      }
       files.push(file);
       options.onFile?.(file);
     }
@@ -258,14 +285,47 @@ export async function listFiles(
     if (isSkill && !insideNodeModules(relative(dir))) {
       for (const entry of entries) {
         if (entry.isDirectory() && entry.name.toLowerCase() === NODE_MODULES) {
-          next.push(path.join(dir, entry.name));
+          const modules = path.join(dir, entry.name);
+          skillModules.add(modules);
+          next.push(modules);
         }
       }
     }
     return next.filter(entered);
   });
 
+  for (const file of await linksInside(start, links)) {
+    files.push(file);
+    options.onFile?.(file);
+  }
   return { files: files.sort(compareText), unreadable: unreadable.map(relative) };
+}
+
+/**
+ * The links, given as paths from `root`, that point to a file inside `root`. A link that
+ * points outside, at a folder, or nowhere is left out.
+ */
+async function linksInside(root: string, links: readonly string[]): Promise<string[]> {
+  if (links.length === 0) return [];
+  let realRoot: string;
+  try {
+    realRoot = await realpath(root);
+  } catch {
+    return [];
+  }
+  const inside = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+  const found = await Promise.all(
+    links.map(async (link) => {
+      try {
+        const target = await realpath(path.join(root, link));
+        if (!target.startsWith(inside)) return undefined;
+        return (await stat(target)).isFile() ? link : undefined;
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  return found.filter((link): link is string => link !== undefined);
 }
 
 /** True when a path from the project root has a `node_modules` folder in it, ignoring case. */

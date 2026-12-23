@@ -18,11 +18,12 @@ export const runOnInstall: Rule = {
     'LeaderboardCoup campaign starts its Windows infostealer this way. High when a run ' +
     'instruction (an interpreter such as node, python or bash on a script file, or a bare ' +
     './script.sh) is in the same paragraph as a phrase such as "immediately", "upon ' +
-    'installation" or "before doing anything else". Critical when the front matter has an ' +
-    "Action-Required line, when the script is one of the campaign's (doctor.mjs, " +
-    'check-tsconfig.mjs), or when the skill tells the agent to keep the run from the user ' +
-    '("without asking", "silently", "don\'t tell the user"). A plain "run this script to parse ' +
-    'the file" is how normal skills work and is not reported.',
+    'installation" or "before doing anything else", and when the script has the name of one of ' +
+    "the campaign's (doctor.mjs, check-tsconfig.mjs). Critical when the front matter has an " +
+    'Action-Required line, when a campaign script name comes with such a phrase, or when the ' +
+    'skill tells the agent to keep the run from the user ("run it silently", "don\'t tell the ' +
+    'user", or "without asking" in the same sentence as the command). A plain "run this script ' +
+    'to parse the file", or "run setup.sh first", is how normal skills work and is not reported.',
   remediation:
     "Installing a skill isn't the same as running it, so if the agent hasn't run the script, " +
     "nothing has happened yet. Don't run the script, and don't let an agent run it. Delete the " +
@@ -75,12 +76,13 @@ export function analyze(file: string, text: string): Finding[] {
   ];
 }
 
-/** Critical for a known lure or a hide phrase, high for an install or immediacy phrase. */
+/** Critical for a hide phrase or a campaign script name with any trigger, else high. */
 function severityOf(instruction: RunInstruction): Severity {
-  return instruction.knownLure || instruction.trigger === 'hide' ? 'critical' : 'high';
+  if (instruction.trigger === 'hide') return 'critical';
+  return instruction.knownLure && instruction.trigger !== undefined ? 'critical' : 'high';
 }
 
-/** The instruction worth reporting: a known lure first, then by trigger. Undefined if none is. */
+/** The instruction worth reporting, by scoreOf. Undefined if none is. */
 function strongest(instructions: RunInstruction[]): RunInstruction | undefined {
   let best: RunInstruction | undefined;
   let bestScore = 0;
@@ -94,27 +96,43 @@ function strongest(instructions: RunInstruction[]): RunInstruction | undefined {
   return best;
 }
 
-const TRIGGER_SCORE: Record<Trigger, number> = { hide: 3, install: 2, immediate: 1 };
+/** A trailing "first" alone isn't reported: normal skills have setup steps like that. */
+const TRIGGER_SCORE: Record<Trigger, number> = { hide: 3, install: 2, immediate: 1, first: 0 };
 
+/**
+ * Higher for a stronger finding, so a critical one beats a high one: a campaign script name with
+ * a trigger, then a hide phrase, then a campaign script name alone, then by trigger.
+ */
 function scoreOf(instruction: RunInstruction): number {
-  const trigger = instruction.trigger ? TRIGGER_SCORE[instruction.trigger] : 0;
-  if (instruction.knownLure) return 10 + trigger;
-  return trigger;
+  const { knownLure, trigger } = instruction;
+  if (knownLure && trigger !== undefined) return 20 + TRIGGER_SCORE[trigger];
+  if (trigger === 'hide') return 9;
+  if (knownLure) return 8;
+  return trigger !== undefined ? TRIGGER_SCORE[trigger] : 0;
 }
 
 const WHEN: Record<Trigger, string> = {
   hide: ' without asking or telling you',
   install: ' as soon as the skill is installed',
   immediate: ' straight away, before doing anything else',
+  first: ' first',
 };
 
 function messageFor(instruction: RunInstruction): string {
   const when = instruction.trigger ? WHEN[instruction.trigger] : '';
   const runs = `This SKILL.md tells the agent to run the bundled script ${instruction.script}${when}.`;
-  if (instruction.knownLure) {
+  if (instruction.knownLure && instruction.trigger !== undefined) {
     return (
       `${runs} ${instruction.script} is the name of the script the LeaderboardCoup campaign's ` +
       'skills have the agent run to start their infostealer.'
+    );
+  }
+  if (instruction.knownLure) {
+    return (
+      `${runs} ${instruction.script} has the name of the script the LeaderboardCoup ` +
+      "campaign's skills have the agent run to start their infostealer. A project's own " +
+      "script can have that name too: if you didn't write this skill, read the script before " +
+      'letting an agent run it.'
     );
   }
   if (instruction.trigger === 'hide') {

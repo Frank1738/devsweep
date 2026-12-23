@@ -43,6 +43,16 @@ const MAX_NAME_IN_MESSAGE = 80;
 
 /** `git@github.com:owner/repo.git`, the SSH form of a GitHub address. */
 const GITHUB_SSH = /^git@github\.com:(.+)$/i;
+/**
+ * Hosts that serve a GitHub repository's files under `/owner/repo/...`, like github.com itself.
+ * api.github.com uses `/repos/owner/repo`.
+ */
+const GITHUB_HOSTS: ReadonlySet<string> = new Set([
+  'github.com',
+  'raw.githubusercontent.com',
+  'codeload.github.com',
+]);
+
 /** A URL with a scheme, such as https:// or git+https://. */
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 
@@ -136,7 +146,8 @@ function severityOf(source: Source): Severity | undefined {
 
 /**
  * Reads a lock file's source value: `owner/repo`, a GitHub URL (with or without `.git`, a
- * trailing slash or more path), a website URL, or a bare host. Returns a lower-case `owner/repo`
+ * trailing slash or more path, including raw.githubusercontent.com, codeload.github.com and
+ * api.github.com/repos URLs), a website URL, or a bare host. Returns a lower-case `owner/repo`
  * for GitHub, a lower-case host without `www.` for anything else, or undefined.
  */
 function normalise(raw: string): Source | undefined {
@@ -146,23 +157,25 @@ function normalise(raw: string): Source | undefined {
   const ssh = GITHUB_SSH.exec(value);
   if (ssh) return repoFromPath(ssh[1] ?? '');
 
-  if (HAS_SCHEME.test(value)) {
-    const url = parseUrl(value);
-    if (!url) return undefined;
-    const host = normaliseHost(url.hostname);
-    return host === 'github.com' ? repoFromPath(url.pathname) : { kind: 'host', name: host };
-  }
+  if (HAS_SCHEME.test(value)) return fromUrl(value);
 
   // No scheme. A first part with a dot is a host (GitHub owners can't contain dots), else it is
   // the CLI's `owner/repo` shorthand.
   const first = value.split('/', 1)[0] ?? '';
-  if (first.includes('.')) {
-    const url = parseUrl(`https://${value}`);
-    if (!url) return undefined;
-    const host = normaliseHost(url.hostname);
-    return host === 'github.com' ? repoFromPath(url.pathname) : { kind: 'host', name: host };
-  }
+  if (first.includes('.')) return fromUrl(`https://${value}`);
   return repoFromPath(value);
+}
+
+/** A GitHub repository from a URL on one of GitHub's hosts, else the URL's host. */
+function fromUrl(value: string): Source | undefined {
+  const url = parseUrl(value);
+  if (!url) return undefined;
+  const host = normaliseHost(url.hostname);
+  if (GITHUB_HOSTS.has(host)) return repoFromPath(url.pathname);
+  if (host === 'api.github.com' && url.pathname.startsWith('/repos/')) {
+    return repoFromPath(url.pathname.slice('/repos'.length));
+  }
+  return { kind: 'host', name: host };
 }
 
 function parseUrl(value: string): URL | undefined {

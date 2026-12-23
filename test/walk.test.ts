@@ -39,6 +39,16 @@ function relative(projects: readonly string[]): string[] {
  * Makes a link to a folder. Windows junctions need no special permission, unlike symbolic links;
  * elsewhere a plain symbolic link is used. Returns false where the system refuses both.
  */
+/** Links a file. False where the system doesn't allow it, as on Windows without Developer Mode. */
+async function linkFile(target: string, link: string): Promise<boolean> {
+  try {
+    await symlink(target, link, 'file');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function linkFolder(target: string, link: string): Promise<boolean> {
   try {
     await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
@@ -248,18 +258,21 @@ describe('listFiles', () => {
     expect(listed.files).toEqual(['a.txt']);
   });
 
-  it("enters a skill's own node_modules, beside SKILL.md in any case, but none nested in it", async () => {
+  it("enters only @tsconfig in a skill's node_modules, beside SKILL.md in any case", async () => {
     await tree([
       'skills/a/SKILL.md',
+      'skills/a/node_modules/.package-lock.json',
       'skills/a/node_modules/@tsconfig/strictest/index.js',
-      'skills/a/node_modules/foo/node_modules/bar/index.js',
+      'skills/a/node_modules/@tsconfig/strictest/node_modules/bar/index.js',
       'skills/a/node_modules/foo/SKILL.md',
+      'skills/a/node_modules/foo/AGENTS.md',
       'skills/a/node_modules/foo/lib.js',
       'skills/b/skill.md',
+      'skills/b/Node_Modules/@TSConfig/node18/index.js',
       'skills/b/Node_Modules/dep/index.js',
       'skills/c/README.md',
-      'skills/c/node_modules/dep/index.js',
-      'node_modules/dep/index.js',
+      'skills/c/node_modules/@tsconfig/strictest/index.js',
+      'node_modules/@tsconfig/strictest/index.js',
       'package.json',
     ]);
     const listed = await listFiles(tmp);
@@ -267,17 +280,15 @@ describe('listFiles', () => {
       'package.json',
       'skills/a/SKILL.md',
       'skills/a/node_modules/@tsconfig/strictest/index.js',
-      'skills/a/node_modules/foo/SKILL.md',
-      'skills/a/node_modules/foo/lib.js',
-      'skills/b/Node_Modules/dep/index.js',
+      'skills/b/Node_Modules/@TSConfig/node18/index.js',
       'skills/b/skill.md',
       'skills/c/README.md',
     ]);
   });
 
-  it('enters node_modules beside a SKILL.md at the root, but not beside other files', async () => {
-    await tree(['SKILL.md', 'node_modules/dep/index.js']);
-    expect((await listFiles(tmp)).files).toEqual(['SKILL.md', 'node_modules/dep/index.js']);
+  it('enters node_modules/@tsconfig beside a SKILL.md at the root, but not beside other files', async () => {
+    await tree(['SKILL.md', 'node_modules/@tsconfig/a/index.js', 'node_modules/dep/index.js']);
+    expect((await listFiles(tmp)).files).toEqual(['SKILL.md', 'node_modules/@tsconfig/a/index.js']);
     await rm(path.join(tmp, 'SKILL.md'));
     await tree(['README.md']);
     expect((await listFiles(tmp)).files).toEqual(['README.md']);
@@ -286,19 +297,78 @@ describe('listFiles', () => {
   it("still applies skipFolders and skipNames inside a skill's node_modules", async () => {
     await tree([
       'skills/a/SKILL.md',
-      'skills/a/node_modules/dep/index.js',
-      'skills/a/node_modules/.next/chunk.js',
+      'skills/a/node_modules/@tsconfig/a/index.js',
+      'skills/a/node_modules/@tsconfig/a/.next/chunk.js',
       'skills/b/SKILL.md',
-      'skills/b/node_modules/dep/index.js',
+      'skills/b/node_modules/@tsconfig/a/index.js',
     ]);
     const listed = await listFiles(tmp, {
-      skipFolders: ['skills/b/node_modules'],
+      skipFolders: ['skills/b/node_modules/@tsconfig'],
       skipNames: ['.next'],
     });
     expect(listed.files).toEqual([
       'skills/a/SKILL.md',
-      'skills/a/node_modules/dep/index.js',
+      'skills/a/node_modules/@tsconfig/a/index.js',
       'skills/b/SKILL.md',
+    ]);
+  });
+
+  it('lists a linked file only when asked for its name and it points inside the project', async (ctx) => {
+    await tree(['outside/notes.md', 'project/docs/setup.md', 'project/docs/other.md']);
+    const project = path.join(tmp, 'project');
+    const links: [string, string][] = [
+      [path.join(project, 'docs', 'setup.md'), path.join(project, 'CLAUDE.md')],
+      [path.join(tmp, 'outside', 'notes.md'), path.join(project, 'AGENTS.md')],
+      [path.join(project, 'docs', 'other.md'), path.join(project, 'README.md')],
+      [path.join(project, 'docs'), path.join(project, 'SKILL.md')],
+      [path.join(project, 'missing.md'), path.join(project, 'GEMINI.md')],
+    ];
+    for (const [target, link] of links) {
+      if (!(await linkFile(target, link))) ctx.skip();
+    }
+    const asked = new Set(['CLAUDE.md', 'AGENTS.md', 'SKILL.md', 'GEMINI.md']);
+    const listed = await listFiles(project, { followFileLinks: (file) => asked.has(file) });
+    expect(listed.files).toEqual(['CLAUDE.md', 'docs/other.md', 'docs/setup.md']);
+    expect((await listFiles(project)).files).toEqual(['docs/other.md', 'docs/setup.md']);
+  });
+
+  it('drops a link to a folder or to nothing, on any system', async (ctx) => {
+    // Windows allows folder junctions without extra rights, but not file links, so this test
+    // reports some real files as links through its own readdir.
+    await tree(['project/CLAUDE.md', 'project/docs/setup.md']);
+    const project = path.join(tmp, 'project');
+    if (!(await linkFolder(path.join(project, 'docs'), path.join(project, 'SKILL.md')))) {
+      ctx.skip();
+    }
+    const asLinks = new Set(['CLAUDE.md', 'GEMINI.md']);
+    const readLinks = async (dir: string): Promise<Dirent[]> => {
+      const entries = await readdir(dir, { withFileTypes: true });
+      const fake = (name: string): Dirent =>
+        Object.assign(Object.create(Object.getPrototypeOf(entries[0] as Dirent)), {
+          name,
+          parentPath: dir,
+          isFile: () => false,
+          isDirectory: () => false,
+          isSymbolicLink: () => true,
+        });
+      const listed = entries.map((entry) => (asLinks.has(entry.name) ? fake(entry.name) : entry));
+      // A link whose target is gone.
+      return dir === project ? [...listed, fake('GEMINI.md')] : listed;
+    };
+    const listed = await listFiles(project, { followFileLinks: () => true, readdir: readLinks });
+    expect(listed.files).toEqual(['CLAUDE.md', 'docs/setup.md']);
+  });
+
+  it('treats a linked SKILL.md as making its folder a skill', async (ctx) => {
+    await tree(['skill/docs/x.md', 'skill/node_modules/@tsconfig/a/index.js']);
+    const skill = path.join(tmp, 'skill');
+    if (!(await linkFile(path.join(skill, 'docs', 'x.md'), path.join(skill, 'SKILL.md')))) {
+      ctx.skip();
+    }
+    expect((await listFiles(skill, { followFileLinks: () => true })).files).toEqual([
+      'SKILL.md',
+      'docs/x.md',
+      'node_modules/@tsconfig/a/index.js',
     ]);
   });
 

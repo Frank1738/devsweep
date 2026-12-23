@@ -140,6 +140,7 @@ export function formatSarif(result: ScanResult, options: SarifOptions): string {
 export function toSarif(result: ScanResult, options: SarifOptions): SarifLog {
   const rules = options.rules ?? builtInRules;
   const ruleIndex = new Map(rules.map((rule, index) => [rule.id, index]));
+  const remediationOf = new Map(rules.map((rule) => [rule.id, rule.remediation]));
   const prefix = options.pathFromRepoRoot ? `${options.pathFromRepoRoot}/` : '';
   const locate = (file: string, region?: Region): Location => ({
     physicalLocation: {
@@ -191,13 +192,23 @@ export function toSarif(result: ScanResult, options: SarifOptions): SarifLog {
     ],
   };
 
+  /**
+   * The finding's message. When its fix differs from the rule's, the fix follows: GitHub shows
+   * only the rule's, in the rule help.
+   */
+  function messageOf(finding: Finding): string {
+    const { remediation } = finding;
+    if (!remediation || remediation === remediationOf.get(finding.ruleId)) return finding.message;
+    return `${finding.message}\n\nHow to fix: ${remediation}`;
+  }
+
   function toResult(finding: Finding): SarifResult {
     const index = ruleIndex.get(finding.ruleId);
     return {
       ruleId: finding.ruleId,
       ...(index !== undefined && { ruleIndex: index }),
       level: LEVELS[finding.severity],
-      message: { text: finding.message },
+      message: { text: messageOf(finding) },
       locations: [
         finding.file === undefined
           ? SETTINGS_LOCATION

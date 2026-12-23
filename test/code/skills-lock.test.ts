@@ -123,6 +123,10 @@ describe('skill/untrusted-source', () => {
       `github.com/${REPO}`,
       mixed,
       `https://GitHub.com/${mixed}.GIT`,
+      `https://raw.githubusercontent.com/${REPO}/main/skills/x/SKILL.md`,
+      `https://codeload.github.com/${REPO}/tar.gz/refs/heads/main`,
+      `https://api.github.com/repos/${REPO}/tarball`,
+      `raw.githubusercontent.com/${REPO}/HEAD/SKILL.md`,
     ]) {
       expect(check({ source, sourceType: 'github' }), source).toEqual([['critical', REPO]]);
     }

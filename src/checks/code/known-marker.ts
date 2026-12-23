@@ -1,8 +1,10 @@
+import { CONFIG_FILE } from '../../config.js';
 import { count, plural } from '../../format.js';
 import { createFinding, type Finding, type Rule } from '../../types.js';
 import { CAMPAIGN_MARKERS } from './leaderboardcoup.js';
 import { FIXED_MARKERS, PATTERN_MARKERS, sourceOf } from './markers.js';
-import { extensionOf, lineAndColumn } from './text.js';
+import { LOCK_FILES } from './skills-lock.js';
+import { baseName, extensionOf, lineAndColumn } from './text.js';
 
 export const knownMarker: Rule = {
   id: 'code/known-marker',
@@ -19,7 +21,8 @@ export const knownMarker: Rule = {
     'so it works offline. The campaigns change their markers often, so code/hidden-padding and ' +
     'the skill/* rules are what catch new variants. Markdown and .jsonl files are skipped, since ' +
     "security write-ups and chat history (such as Claude Code's .claude/projects/*.jsonl) quote " +
-    'these strings.',
+    "these strings. In a skills lock file and devsweep.config.json, the campaign's hosts are " +
+    'left to skill/untrusted-source.',
   remediation:
     "Don't build, run or open the project in your editor, and don't let a coding agent use it, " +
     'until it is cleaned. Remove the injected code or the malicious skill, check git history for ' +
@@ -101,6 +104,15 @@ const MARKERS: readonly Marker[] = [
 ];
 
 /**
+ * The markers checked in a skills lock file: all but the campaign's hosts, which
+ * skill/untrusted-source already reports there, on the same line. The same goes for
+ * devsweep.config.json, where accepting one of those findings writes the host as its subject.
+ */
+const LOCK_FILE_MARKERS = MARKERS.filter(
+  (marker) => !(marker.campaign === 'LeaderboardCoup' && marker.kind === 'campaign host'),
+);
+
+/**
  * Every fixed marker and pattern anchor of both campaigns in one regex. A single pass over a
  * clean file rules it out, about three times faster than one indexOf per marker. Only files it
  * matches are searched marker by marker.
@@ -118,7 +130,9 @@ const ANY_MARKER = new RegExp(
  */
 export function analyze(file: string, text: string): Finding[] {
   if (!ANY_MARKER.test(text)) return [];
-  const found = MARKERS.flatMap((marker) => {
+  const name = baseName(file);
+  const markers = LOCK_FILES.includes(name) || name === CONFIG_FILE ? LOCK_FILE_MARKERS : MARKERS;
+  const found = markers.flatMap((marker) => {
     const at = marker.find(text);
     return at === -1 ? [] : [{ marker, at }];
   });

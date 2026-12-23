@@ -239,6 +239,22 @@ describe('analyze', () => {
     });
   });
 
+  it("leaves the campaign's hosts in lock files and devsweep.config.json to skill/untrusted-source", () => {
+    const host = campaignMarkerOfKind('campaign host');
+    const text = `{ "skills": { "a": { "source": "https://${host}/a" } } }\n`;
+    for (const file of ['skills-lock.json', '.agents/.skill-lock.json', 'devsweep.config.json']) {
+      expect(analyze(file, text), file).toEqual([]);
+    }
+    expect(analyze('package.json', text)).toEqual([
+      expect.objectContaining({ subject: 'LeaderboardCoup campaign host' }),
+    ]);
+    // Other markers are still reported there.
+    const c2 = campaignMarkerOfKind('C2 host');
+    expect(analyze('skills-lock.json', `{ "x": "${c2}" }\n`)).toEqual([
+      expect.objectContaining({ subject: 'LeaderboardCoup C2 host' }),
+    ]);
+  });
+
   it('reports nothing for a clean file', () => {
     expect(analyze('a.js', 'export const config = { global: true };\n')).toEqual([]);
   });

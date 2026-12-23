@@ -168,7 +168,10 @@ async function fileFindings(ctx: ScanContext): Promise<Finding[]> {
       findings.push(...skillInstructions.analyze(name, text));
     }
     if (agentFiles.appliesTo(name)) findings.push(...agentFiles.analyze(name, text));
-    if (skillsLock.appliesTo(name)) findings.push(...lockFindings(ctx, name, text));
+    if (skillsLock.appliesTo(name)) {
+      // One finding per skill, so a long lock file can give more than a spread can take.
+      for (const finding of lockFindings(ctx, name, text)) findings.push(finding);
+    }
     if (propagationScript.isGitignore(name)) {
       findings.push(...propagationScript.analyzeGitignore(name, text));
     }
@@ -190,6 +193,9 @@ async function fileFindings(ctx: ScanContext): Promise<Finding[]> {
     skipNames: GENERATED_FOLDERS,
     readdir: ctx.readdir,
     onFile: (name) => reading.push(readSlot(() => check(name))),
+    // Agents follow a SKILL.md, CLAUDE.md or lock file that is a link, so these rules read it.
+    followFileLinks: (name) =>
+      skillInstructions.appliesTo(name) || agentFiles.appliesTo(name) || skillsLock.appliesTo(name),
   });
   for (const folder of listed.unreadable) {
     ctx.warn("Couldn't open this folder, so the code rules didn't check it.", folder);

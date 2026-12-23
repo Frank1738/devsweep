@@ -42,6 +42,18 @@ function firstResult(input: ScanResult, options: Partial<SarifOptions> = {}) {
 }
 
 describe('formatSarif', () => {
+  it("adds a finding's own fix to its message when it differs from the rule's", () => {
+    const own = { ...finding, remediation: 'Pin it to a full commit SHA, then rerun.' };
+    expect(firstResult(result([own])).message.text).toBe(
+      `${finding.message}\n\nHow to fix: Pin it to a full commit SHA, then rerun.`,
+    );
+    const rule = rules.find((r) => r.id === finding.ruleId);
+    if (!rule) throw new Error('no rule for the sample finding');
+    const same = { ...finding, remediation: rule.remediation };
+    expect(firstResult(result([same])).message.text).toBe(finding.message);
+    expect(firstResult(result([finding])).message.text).toBe(finding.message);
+  });
+
   it('matches the golden file for the vulnerable fixture', async () => {
     const scanned = await scan({ root: fixture('vulnerable-repo'), offline: true });
     const sarif = formatSarif(scanned, { version: VERSION, readLines: sourceReader(scanned.root) });
